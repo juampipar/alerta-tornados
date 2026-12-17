@@ -16,7 +16,7 @@ import { dirname } from 'node:path';
 import { HOME, level, km, driveHours, rumbo, huntZones, zoneCells, placeName, huntOptions, ruralStop, plainKey, sunsetHour, coreAt, movePoint } from '../lib/risk.mjs';
 import { shiftZone, zoneWindow, correctedWindow } from '../lib/sesgo.mjs';
 import { zoneAgreement, widenWindow } from '../lib/modelos.mjs';
-import { amenazas, valeAvisar, revisar, aciertos, NIVEL, mejorIntercepcion, peligroGranizo, comoAlejarse, paraMirar, rutaLibre, potencialTornado } from '../lib/tormenta.mjs';
+import { amenazas, valeAvisar, revisar, aciertos, NIVEL, mejorIntercepcion, peligroGranizo, comoAlejarse, paraMirar, rutaLibre, potencialTornado, aSuCostado, radioNube } from '../lib/tormenta.mjs';
 import { parseReporte, verificar, lineasVerif, textoReporte, todos as todosReportes, enviadosDe, direccionDe, AYUDA_REPORTE } from '../lib/reportes.mjs';
 
 const dir = (process.argv[2] || '_site') + '/data';
@@ -294,7 +294,8 @@ if (data) {
     // El aviso de MAÑANA y el de HOY (con el plan y los horarios actualizados) se mandan los dos.
     const k = off === 0 ? date : `${date}:m`;
     const prev = state.days[k] ?? -1;
-    const fire = sc >= MIN && sc >= prev + 10 && !quiet;
+    // Una vez por día (antes se mandaba de nuevo cada vez que subía 10 puntos: muchos mensajes del mismo día).
+    const fire = sc >= MIN && prev < 0 && !quiet;
     if (fire) state.days[k] = sc;
     if (fire || (test && (off === 0 || sc >= MIN))) { messages.push(await huntMessage(date, label, rank, fire ? prev : -1)); pedirIA = true; }
     // Plan de hoy (para avisar si después cambia): la zona y la parada que se mandaron.
@@ -511,13 +512,54 @@ async function aiAdvice(brief, focus) {
 
 /* ---------- 🎯 Punto para ver una tormenta en vivo (modo caza y aviso del satélite) ---------- */
 // La mejor tormenta aislada a la que llegás: punto al costado de su camino, adelante, enganchado a una ruta rural.
-let INTER = null, ESCAPE = null;
+let INTER = null, ESCAPE = null, REFUGIO = false;
 async function intercept(me, nc) {
   const x = mejorIntercepcion({ me, nc, now: NOW, moderadas: true, data });
   if (!x) return null;
   const st = await ruralStop(x.base, x.away, fetch, 8);
   const p = st ?? x.base;
   return (INTER = { ...x, stop: st, p, desde_quien: me === HOME ? 'Leones' : 'vos' });
+}
+// "12 km al sur de Bell Ville" para cualquier punto (con los pueblos del pronóstico; sin red).
+function cercaDe(p) {
+  const t = (data?.towns ?? []).reduce((a, b) => (!a || km(p, b) < km(p, a) ? b : a), null);
+  if (!t) return `${p.lat.toFixed(2)}, ${p.lon.toFixed(2)}`;
+  const d = km(p, t);
+  return d < 6 ? `sobre ${t.name}` : `${Math.round(d)} km al ${rumbo(bearing(t, p))} de ${t.name}`;
+}
+// Qué tan seguro es el rumbo, en palabras (del seguimiento de 1 h del satélite).
+function rumboLine(c, punto = true) {
+  const seg = c.seguida_min ? ` (la vengo siguiendo hace ${c.seguida_min} min)` : '';
+  const base = c.mov_confianza === 'alta' ? `🧭 <b>Rumbo firme</b>${seg}: va en línea recta.`
+    : c.mov_confianza === 'media' ? `🧭 <b>Rumbo bastante seguro</b>${seg}.` : '🧭 Rumbo dudoso: recién aparece o salta entre tormentas.';
+  const hacia = c.doblando && c.mov_deg != null ? ` (hacia el ${rumbo(c.mov_deg + (c.doblando === 'a la izquierda' ? -90 : 90))})` : '';
+  return base + (c.doblando ? ` ↪️ <b>Viene doblando ${c.doblando}${hacia}</b>: puede seguir girando${punto ? ', por eso el punto queda más lejos de su camino' : ''}.` : '');
+}
+function dondeVa(c) {
+  const md = c.mov_deg ?? RUMBO_DEG[c.va_hacia];
+  if (md == null || !c.kmh) return null;
+  return `📍 Ahora: ${esc(cercaDe(c))} · en 30 min: ${esc(cercaDe(movePoint(c, md, c.kmh / 2)))} · en 1 h: ${esc(cercaDe(movePoint(c, md, c.kmh)))}`;
+}
+// 🎯 El objetivo: la tormenta a la que te mandamos y el punto. Se sigue en cada vuelta (ver más abajo).
+function guardarObjetivo(x) {
+  const prev = state.objetivo?.d === today ? state.objetivo : null;
+  state.objetivo = { d: today, t: NOW, base: { lat: x.p.lat, lon: x.p.lon }, label: x.stop?.label ?? null, pasa_min: x.pasa_min, llegas_min: x.llegas_min,
+    c: { lat: x.c.lat, lon: x.c.lon, mov_deg: x.c.mov_deg ?? RUMBO_DEG[x.c.va_hacia] ?? null, kmh: x.c.kmh ?? null, tope: x.c.tope_min_C }, cambios: prev ? prev.cambios ?? 0 : 0, perdida: 0 };
+  state.objDia = state.objDia?.d === today ? { d: today, n: state.objDia.n + 1 } : { d: today, n: 1 };
+}
+// La misma tormenta en la imagen nueva: la más parecida cerca de donde tendría que estar ahora.
+function buscarObjetivo(obj, nc) {
+  const h = (NOW - obj.t) / 3600e3;
+  const esperado = obj.c.mov_deg != null && obj.c.kmh ? movePoint(obj.c, obj.c.mov_deg, obj.c.kmh * h) : obj.c;
+  let best = null;
+  for (const c0 of nc?.celulas ?? []) {
+    const e = coreAt(c0, nc.hora_utc, NOW), c = { ...c0, lat: e.lat, lon: e.lon };
+    const d = km(esperado, c);
+    if (d > 30 + 15 * h || Math.abs(c.tope_min_C - obj.c.tope) > 14) continue;
+    const sc = d + Math.abs(c.tope_min_C - obj.c.tope);
+    if (!best || sc < best.sc) best = { sc, c, d };
+  }
+  return best?.c ?? null;
 }
 function interceptLines(x) {
   const c = x.c, pasaDir = rumbo(x.mdir + 90);
@@ -527,17 +569,45 @@ function interceptLines(x) {
     ...(x.moderada ? ['🎯 <i>Tormenta moderada aislada: para ir a mirarla, con pocas chances de tornado (en el radar puede verse más fuerte que en el satélite).</i>'] : []),
     '✅ <b>Camino y punto sin lluvia ni granizo</b> (según el satélite, contando el tamaño de cada tormenta y cómo se mueve).',
     `🎯 <b>Para verla:</b> ${x.aislada ? '<b>tormenta aislada</b>' : x.puntaNorte ? 'tormenta del <b>extremo norte</b> del grupo (la que mejor recibe el aire cálido)' : 'tormenta (hay otras cerca)'} ${esc(c.fuerza)} a ${x.d} km al ${x.desde} ${x.desde_quien === 'vos' ? 'tuyo' : 'de Leones'}, va al <b>${rumbo(x.mdir)}</b> a ~${c.kmh} km/h${sig ? ` · ${sig}` : ''}`,
-    x.quedate ? `   <b>Quedate donde estás</b>: pasa a ~${x.lado} km al ${pasaDir} tuyo en ~${x.pasa_min} min`
-      : `   Andá a ${x.stop ? `🌾 <b>${esc(x.stop.label)}</b>${x.stop.cruce ? ' (cruce, dos salidas)' : ''}` : 'este punto'} · llegás en ~${x.llegas_min} min, ella pasa a ~${x.lado} km al <b>${pasaDir}</b> tuyo en ~${x.pasa_min} min`,
+    `   ${rumboLine(c)}`,
+    ...(dondeVa(c) ? [`   ${dondeVa(c)}`] : []),
+    x.quedate ? `   <b>Quedate donde estás</b>: pasa a ~${x.lado} km al ${pasaDir} tuyo en ~${x.pasa_min} min${x.pasa_entre ? ` (entre ${x.pasa_entre[0]} y ${x.pasa_entre[1]} km si se desvía)` : ''}`
+      : `   Andá a ${x.stop ? `🌾 <b>${esc(x.stop.label)}</b>${x.stop.cruce ? ' (cruce, dos salidas)' : ''}` : 'este punto'} · llegás en ~${x.llegas_min} min, ella pasa a ~${x.lado} km al <b>${pasaDir}</b> tuyo en ~${x.pasa_min} min${x.pasa_entre ? ` (entre ${x.pasa_entre[0]} y ${x.pasa_entre[1]} km si se desvía)` : ''}`,
+    '   Si cambia de rumbo y el punto deja de servir, te aviso (una vez, con el punto nuevo). Si no te escribo, sigue bien.',
     `   🧊 El granizo cae del lado ${pasaDir} de la tormenta: vos quedás del otro lado${x.granizo_grande ? `, a ${x.lado} km porque tiene señales de <b>granizo grande</b>` : ''}.`,
     `   Si se te acerca, escapá hacia el <b>${rumbo(x.away)}</b>. Nunca te cruces por delante. <a href="${ruta(x.p)}">🗺️ Ruta al punto</a>`,
   ];
 }
 
 // Qué hacer con una tormenta que está cerca: hacia dónde, cuántos km y hasta qué punto (sobre ruta asfaltada).
+// Hacia dónde escapar, sin idas y vueltas: con el rumbo dudoso, alejarse en línea recta (el costado depende del rumbo);
+// y si hace menos de 30 min dijimos otra dirección que todavía te aleja, se mantiene esa.
+function escapeEstable(c, me, deg) {
+  const dif = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+  const lejos = bearing(c, me);
+  const firme = !('mov_confianza' in c) || c.mov_confianza === 'alta' || c.mov_confianza === 'media';
+  let e = firme ? deg : lejos;
+  const prev = state.chase?.escape;
+  if (prev && NOW - prev.t < 30 * 60e3 && dif(prev.deg, e) > 60 && dif(prev.deg, lejos) < 80) e = prev.deg;
+  if (state.chase) state.chase.escape = { deg: e, t: NOW };
+  return e;
+}
+// Una tormenta enorme encima tuyo y sin rumbo claro (el núcleo salta de un lado al otro): manejando 12 km no salís
+// de abajo y la dirección "para escapar" cambia en cada imagen. Mejor techo y esperar.
+function cubre(c, me) {
+  const firme = !('mov_confianza' in c) || c.mov_confianza === 'alta' || c.mov_confianza === 'media';
+  return !firme && radioNube(c) >= km(me, c) + 8;
+}
+const refugioLines = (c) => [
+  `🌧️ <b>La tormenta es muy grande y está encima tuyo</b> (~${Math.round(2 * radioNube(c))} km de ancho) y no se ve bien hacia dónde va: manejando 10–15 km no salís de abajo.`,
+  '👉 <b>Buscá techo firme ya</b> (estación de servicio, galpón) y esperá ahí a que pase. No manejes adentro de la lluvia fuerte.',
+  '⚡ Adentro del auto estás protegido de los rayos. Si cae granizo: lejos de los vidrios.',
+];
 async function escapeLines(c, me) {
   const x = comoAlejarse(c, me);
   if (x.seVa) return ['', '✅ <b>Se está alejando de vos</b>: no hace falta que te muevas.'];
+  if (cubre(c, me)) { REFUGIO = true; return ['', ...refugioLines(c)]; }
+  x.escape = escapeEstable(c, me, x.escape); x.rumbo_escape = rumbo(x.escape);
   const dest = await ruralStop(movePoint(me, x.escape, x.km), x.escape, fetch, 8);
   const p = dest ?? movePoint(me, x.escape, x.km);
   ESCAPE = { hacia: x.rumbo_escape, km: x.km, punto: dest?.label ?? null, lat: +p.lat.toFixed(3), lon: +p.lon.toFixed(3), fuerte: x.fuerte, pasa_a_km: x.pasa_a, en_min: x.en_min };
@@ -678,7 +748,12 @@ if (state.chase.on && state.chase.loc) {
   const gr = peligroGranizo({ me, nc: ncFresh ? nc : null, now: NOW });
   const grKey = gr ? 'gr:' + `${gr.c.lat.toFixed(1)},${gr.c.lon.toFixed(1)}` : null;
   let grSent = false;
+  if (gr && NOW - (state.chase.seen[grKey] ?? 0) > 15 * 60e3 && NOW - (state.chase.lastGr ?? 0) > 12 * 60e3 && cubre(gr.c, me)) {
+    chaseOut.push([`👉 <b>QUÉ HACER: buscá techo firme ya y quedate ahí</b>`, '', `🧊 <b>Puede caer granizo donde estás</b>`, ...refugioLines(gr.c)].join('\n'));
+    state.chase.seen[grKey] = NOW; state.chase.lastGr = NOW; grSent = true;
+  }
   if (gr && NOW - (state.chase.seen[grKey] ?? 0) > 15 * 60e3 && NOW - (state.chase.lastGr ?? 0) > 12 * 60e3) {
+    gr.escape = escapeEstable(gr.c, me, gr.escape); gr.rumbo_escape = rumbo(gr.escape);
     const dest = await ruralStop(movePoint(me, gr.escape, 12), gr.escape, fetch, 8);
     const p = dest ?? movePoint(me, gr.escape, 12);
     const c = gr.c, sig = [c.tope_min_C <= -63 ? `topes muy fríos (${c.tope_min_C} °C)` : null, c.topes_sobresalientes ? 'topes que sobresalen' : null, c.salto_rayos ? 'salto de rayos' : null].filter(Boolean).join(', ');
@@ -699,21 +774,33 @@ if (state.chase.on && state.chase.loc) {
     state.chase.seen[grKey] = NOW; state.chase.lastGr = NOW; grSent = true;
   }
   const since = Date.now() - (state.chase.lastMsg ?? 0);
+  if (state.chase.espera && (NOW - state.chase.espera.t > 60 * 60e3 || (state.objetivo?.d === today && !state.objetivo.cerrado))) delete state.chase.espera;
+  const esperando = !!state.chase.espera;
   if (grSent) state.chase.lastMsg = Date.now(); // el de granizo ya dice lo urgente
   else if (danger && since > 10 * 60e3) chaseEvent = { tipo: 'cerca', cores: [danger, ...news.filter((c) => c !== danger).slice(0, 2)] };
   else if ((news.length || acp.length) && since > 20 * 60e3) chaseEvent = { tipo: 'novedad', cores: news.slice(0, 3), acp };
+  else if (esperando && since > 10 * 60e3) {
+    // Le dijimos "esperá, el rumbo no es firme": en cada vuelta se prueba de nuevo el punto (solo se escribe si sale).
+    const c = cores.filter((o) => km(o, state.chase.espera) < 25 + 60 * ((NOW - state.chase.espera.t) / 3600e3)).sort((a, b) => km(a, state.chase.espera) - km(b, state.chase.espera))[0];
+    if (c) chaseEvent = { tipo: 'novedad', cores: [c], reintento: true };
+  }
   else if (state.chase.force) chaseEvent = { tipo: 'estado', cores: cores.slice(0, 3) };
   state.chase.force = false;
   if (chaseEvent) {
     for (const c of chaseEvent.cores) state.chase.seen[key(c)] = Date.now();
     for (const a of chaseEvent.acp ?? []) state.chase.seen['acp:' + a.id] = Date.now();
+    const lastAntes = state.chase.lastMsg;
     state.chase.lastMsg = Date.now();
     const line = (c) => `• <b>${esc(c.fuerza)}</b> (${c.tope_min_C} °C${c.topes_sobresalientes ? `, ${c.topes_sobresalientes} topes que sobresalen` : ''}) · ${esc(c.tendencia)} · ${esc(c.cerca_de)}${c.tornado ? ` · 🌪️ chances de tornado <b>${c.tornado.nivel}</b>` : ''}\n   a <b>${c.d} km al ${c.from}</b> tuyo${c.va_hacia ? ` · va al ${c.va_hacia}${c.kmh ? ` a ${c.kmh} km/h` : ''}` : ''}${c.coming != null ? ` · <b>se acerca (~${c.coming} min)</b>` : ''}`;
     const age = chaseEvent.cores[0]?.edadMin;
     const conTornado = chaseEvent.cores.some((c) => c.tornado && c.tornado.nivel !== 'baja');
     const head = chaseEvent.tipo === 'cerca' ? '⚠️ <b>Tormenta cerca tuyo</b>' : chaseEvent.tipo === 'estado' ? '📍 <b>Cómo viene todo</b>' : conTornado ? '🌪️ <b>Tormenta con chances de tornado</b>' : '🛰️ <b>Se está formando algo</b>';
-    const extra = chaseEvent.tipo === 'cerca' ? await escapeLines(chaseEvent.cores[0], me) : (await intercept(me, nc)) ? ['', ...interceptLines(INTER)] : null;
-    const queHacer = chaseEvent.tipo === 'cerca' ? (ESCAPE ? `Movete ~${ESCAPE.km} km hacia el ${ESCAPE.hacia}${ESCAPE.fuerte ? ' ya' : ' (opcional: es moderada)'}` : 'Quedate: se está alejando')
+    const vigente = state.objetivo?.d === today && !state.objetivo.cerrado;
+    const extra = chaseEvent.tipo === 'cerca' ? await escapeLines(chaseEvent.cores[0], me) : !vigente && (await intercept(me, nc)) ? ['', ...interceptLines(INTER)] : null;
+    if (chaseEvent.tipo !== 'cerca' && INTER) guardarObjetivo(INTER);
+    // Una novedad sin punto al que ir no se manda (es ruido: "hay tormentas pero no vayas").
+    const sinNada = chaseEvent.tipo === 'novedad' && !extra, antes = chaseOut.length;
+    const queHacer = chaseEvent.tipo === 'cerca' ? (REFUGIO ? 'Buscá techo firme y quedate ahí' : ESCAPE ? `Movete ~${ESCAPE.km} km hacia el ${ESCAPE.hacia}${ESCAPE.fuerte ? ' ya' : ' (opcional: es moderada)'}` : 'Quedate: se está alejando')
       : INTER ? (INTER.quedate ? 'Quedate donde estás: la vas a ver pasar de costado' : `Andá al punto 🎯${INTER.stop ? ` (${INTER.stop.label})` : ''}: llegás en ~${INTER.llegas_min} min`)
       : 'Quedate: no hay ninguna para ver de costado';
     chaseOut.push([
@@ -731,7 +818,7 @@ if (state.chase.on && state.chase.loc) {
     const dest = chaseEvent.tipo === 'cerca' ? (ESCAPE ? { lat: ESCAPE.lat, lon: ESCAPE.lon, label: ESCAPE.punto ? `ESCAPÁ: ${ESCAPE.punto}` : `ESCAPÁ (${ESCAPE.hacia})`, esc: true } : null)
       : INTER ? { lat: INTER.p.lat, lon: INTER.p.lon, label: INTER.stop ? `IR ACÁ: ${INTER.stop.label}` : 'IR ACÁ (ver de costado)' } : null;
     const img = chaseEvent.cores.length ? await mapa({
-      titulo: chaseEvent.tipo === 'cerca' ? (ESCAPE ? `Tormenta cerca: movete ~${ESCAPE.km} km al ${ESCAPE.hacia}` : 'Tormenta cerca: se aleja') : dest ? 'Adónde ir para ver la tormenta' : 'Tormentas cerca tuyo',
+      titulo: chaseEvent.tipo === 'cerca' ? (REFUGIO ? 'Tormenta encima: buscá techo' : ESCAPE ? `Tormenta cerca: movete ~${ESCAPE.km} km al ${ESCAPE.hacia}` : 'Tormenta cerca: se aleja') : dest ? 'Adónde ir para ver la tormenta' : 'Tormentas cerca tuyo',
       pie: `Satélite ${nc?.hora ?? ''} h`, yo: { ...me, label: 'VOS' }, tormentas: chaseEvent.cores.map(coreSpec),
       ...(dest ? (dest.esc ? { escape: dest } : { destino: dest }) : {}),
     }) : null;
@@ -743,6 +830,29 @@ if (state.chase.on && state.chase.loc) {
     if (c0 && (!state.chase.guia || state.chase.pideGuia)) { chaseOut.push(guiaLines(mdir0).join('\n')); state.chase.guia = true; state.chase.pideGuia = false; }
     const z = img ? null : chaseEvent.cores.find((c) => c.imagen);
     if (z) chaseOut.push({ photo: `${dir}/${z.imagen}`, caption: `🛰️ Zoom satélite: ${esc(z.cerca_de)} · tope ${z.tope_min_C} °C${z.topes_sobresalientes ? ` · ⚡ ${z.topes_sobresalientes} topes que sobresalen` : ''}. Blanco/magenta/rojo = topes más fríos (corriente ascendente fuerte).` });
+    if (sinNada) {
+      chaseOut.length = antes;
+      // Una tormenta con chances de tornado cerca pero con el rumbo todavía dudoso (recién aparece o está doblando):
+      // en vez de un punto que después hay que cambiar, un solo "esperá" y el 🎯 cuando el rumbo se afirme.
+      const T = { alta: 2, media: 1 };
+      const c = !chaseEvent.reintento && cores.filter((o) => o.d <= 80 && strong(o) && conChances(o) && T[o.tornado?.nivel] && (o.mov_confianza == null || o.mov_confianza === 'baja' || o.doblando))
+        .sort((x, y) => T[y.tornado.nivel] - T[x.tornado.nivel] || x.d - y.d)[0];
+      state.esperaDia = state.esperaDia?.d === today ? state.esperaDia : { d: today, n: 0 };
+      if (c && state.esperaDia.n < 2) {
+        const dv = dondeVa(c);
+        chaseOut.push([
+          `👉 <b>QUÉ HACER: quedate donde estás (o en un lugar seguro a más de 25 km de ella). Todavía no vayas</b>`,
+          '',
+          `🌪️ <b>Tormenta con chances de tornado ${c.tornado.nivel}</b> a <b>${c.d} km al ${c.from}</b> tuyo · ${esc(c.fuerza)} (${c.tope_min_C} °C) · ${esc(c.cerca_de)}`,
+          rumboLine(c, false),
+          ...(dv ? [`${dv} <i>(si sigue igual)</i>`] : []),
+          `Con el rumbo así, un punto ahora puede salir errado. <b>Te mando el 🎯 apenas se afirme</b> (10–30 min). Si en 1 h no te escribo, no hay forma segura de verla de costado.`,
+          `<a href="${RADAR_SMN}">📡 Radar SMN</a> (fijate hacia dónde se mueve en la animación)`,
+        ].join('\n'));
+        state.chase.espera = { t: NOW, lat: c.lat, lon: c.lon };
+        state.esperaDia.n++;
+      } else { chaseEvent = null; state.chase.lastMsg = lastAntes; }
+    }
   }
 }
 for (const m of chaseOut) messages.push(m);
@@ -763,8 +873,9 @@ if (!REPLAY && data && state.plan?.date === today && !state.plan.cerrado && !qui
   const nowH = nowMin / 60;
   const pre = huntOptions(zs, data.towns, data.times, today, origin, (bp) => state.stopsR?.[plainKey(bp)] || null, nowH);
   const best = pre.find((o) => o.reachable && o.z.v >= MIN && !porQueNo(o, today).length);
-  const bajo = curV < MIN || curV <= plan.v - 10;
-  const mejor = best && plan.ctr && (!mine || km(best.z.ctr, plan.ctr) > 90) && best.z.v >= curV + 10;
+  // Solo cambios grandes: el pronóstico sube y baja unos puntos en cada corrida y eso no cambia el plan.
+  const bajo = curV < 50 || curV <= plan.v - 20;
+  const mejor = best && plan.ctr && (!mine || km(best.z.ctr, plan.ctr) > 90) && best.z.v >= curV + 15;
   // Ya en camino (desde 1 h antes de la ventana): no se cambia el plan por el pronóstico; manda el satélite.
   const enCamino = plan.inicio != null && nowMin / 60 >= plan.inicio - 1;
   state.cambiosPlan = state.cambiosPlan?.d === today ? state.cambiosPlan : { d: today, n: 0 };
@@ -777,7 +888,7 @@ if (!REPLAY && data && state.plan?.date === today && !state.plan.cerrado && !qui
       `Esperá en la base hasta las <b>${clock(plan.decision * 60)}</b>. Si nace algo, te mando el 🎯. Si a esa hora no nació nada cerca, ${plan.planB ? `andá al plan B (Zona ${esc(plan.planB.zona)})` : 'volvé tranquilo'}.`,
     ].join('\n'));
     plan.avisoEnCamino = true; state.planMsg = NOW;
-  } else if ((!enCamino || (mejor && best.z.v >= curV + 15)) && (plan.semilla || bajo || mejor) && state.cambiosPlan.n < 2) {
+  } else if ((!enCamino || (mejor && best.z.v >= curV + 15)) && (plan.semilla || bajo || mejor) && state.cambiosPlan.n < 1) {
     state.cambiosPlan.n++;
     let o = best;
     if (o) { // parada rural para la opción nueva (si falta)
@@ -829,7 +940,9 @@ if (!REPLAY && state.plan?.date === today && !state.plan.cerrado && state.plan.d
       : '✅ El camino de vuelta a Leones está libre de tormentas.';
   };
   // Yendo a la base: ¿el camino pasa por alguna tormenta?
-  if (loc && plan.base && km(loc, plan.base) > 10 && nowMin / 60 < plan.decision && NOW - (plan.avisoRuta ?? 0) > 30 * 60e3) {
+  // Si en esta vuelta ya salió un "movete/escapá" del modo caza, no se suma un "esperá bajo techo" que lo contradiga.
+  const yaEscape = chaseEvent?.tipo === 'cerca' || chaseOut.some((m) => typeof m === 'string' && m.includes('GRANIZO'));
+  if (!yaEscape && loc && plan.base && km(loc, plan.base) > 10 && nowMin / 60 < plan.decision && NOW - (plan.avisoRuta ?? 0) > 30 * 60e3) {
     const r = rutaLibre(loc, plan.base, celdas, { now: NOW, imgUtc: nc?.hora_utc, nube: true });
     if (r) {
       messages.push([
@@ -870,6 +983,57 @@ if (!REPLAY && state.plan?.date === today && !state.plan.cerrado && state.plan.d
   }
 }
 
+/* ---------- 🎯 Seguimiento del punto que te mandamos ---------- */
+// En cada vuelta se busca la tormenta objetivo en la imagen nueva. Si sigue bien: silencio. Si cambió de rumbo y el
+// punto ya no sirve (pasaría muy lejos, encima o del lado del granizo), se deshizo o se perdió: UN aviso claro, con un
+// punto nuevo si hay (máximo 2 cambios por día). Antes llegaban mensajes sueltos y uno no sabía cuál creer.
+let objetivoMsg = false;
+if (!REPLAY && state.objetivo?.d === today && !state.objetivo.cerrado && !quiet) {
+  const obj = state.objetivo;
+  let nc = null;
+  try { nc = JSON.parse(await readFile(`${dir}/nowcast.json`, 'utf8')); } catch { /* sin satélite */ }
+  const fresco = nc?.hora_utc && NOW - Date.parse(nc.hora_utc) < 60 * 60e3 && Date.parse(nc.hora_utc) > obj.t - 20 * 60e3;
+  if (NOW - obj.t > (obj.pasa_min + 40) * 60e3) obj.cerrado = true; // ya pasó: terminó
+  else if (fresco && NOW - obj.t > 8 * 60e3) {
+    const c = buscarObjetivo(obj, nc);
+    obj.perdida = c ? 0 : (obj.perdida ?? 0) + 1;
+    let motivo = null;
+    if (!c && obj.perdida >= 2) motivo = 'ya no la encuentro en el satélite: se deshizo o se juntó con otras';
+    else if (c) {
+      const md = c.mov_deg ?? RUMBO_DEG[c.va_hacia];
+      // Un rumbo dudoso (recién aparece, salta entre tormentas) no alcanza para decir "cambió de rumbo".
+      const firme = !('mov_confianza' in c) || c.mov_confianza === 'alta' || c.mov_confianza === 'media';
+      const s = firme && md != null && c.kmh ? aSuCostado(c, md, obj.base) : null;
+      // "Pasaría lejos" o "ya va a estar pasada" no es peligro: se espera a que lo confirmen dos imágenes seguidas.
+      const lejos = s && s.adelante > 0 && s.lateral > 45, tarde = s && s.adelante < -15 && NOW - obj.t < obj.llegas_min * 60e3;
+      obj.dudas = lejos || tarde ? (obj.dudas ?? 0) + 1 : 0;
+      if (c.tendencia === 'debilitándose' && c.tope_min_C > -52) motivo = 'se está deshaciendo';
+      else if (s && s.adelante > 0 && s.lateral < 6) motivo = `cambió de rumbo: ahora va al ${rumbo(md)} y pasaría ${s.lateral < -3 ? '<b>del lado del granizo</b> de tu punto' : '<b>por encima</b> de tu punto'}`;
+      else if (lejos && obj.dudas >= 2) motivo = `cambió de rumbo: ahora va al ${rumbo(md)} y pasaría a ~${Math.round(s.lateral)} km de tu punto (muy lejos para verla bien)`;
+      else if (tarde && obj.dudas >= 2) motivo = `cambió de rumbo (ahora va al ${rumbo(md)}): cuando llegues ya va a estar pasada`;
+    }
+    if (motivo) {
+      obj.cerrado = true; objetivoMsg = true;
+      const loc = state.chase?.on && state.chase.loc && NOW - state.chase.loc.t < 90 * 60e3 ? state.chase.loc : null;
+      const me = loc ?? (NOW - obj.t > obj.llegas_min * 60e3 ? obj.base : HOME);
+      const otro = (obj.cambios ?? 0) < 2 && (state.objDia?.n ?? 0) < 4 ? await intercept(me, nc) : null;
+      const peligro = c ? comoAlejarse(c, me) : null;
+      messages.push([
+        `👉 <b>QUÉ HACER: ${otro ? (otro.quedate ? 'quedate donde estás' : `andá al punto NUEVO 🎯${otro.stop ? ` (${esc(otro.stop.label)})` : ''}`) : peligro && !peligro.seVa && peligro.pasa_a < 15 ? `alejate ~12 km hacia el ${peligro.rumbo_escape}` : 'no vayas al punto: quedate donde estás o volvé tranquilo'}</b>`,
+        '',
+        `⚠️ <b>El punto 🎯 que te mandé ya no sirve</b>: la tormenta ${motivo}.`,
+        ...(c ? [`   Ahora está ${esc(cercaDe(c))} (satélite de las ${nc.hora} h).`] : []),
+        ...(otro ? ['', ...interceptLines(INTER)] : ['', 'No hay otra tormenta con chances a la que llegues con el camino limpio. Si nace una, te aviso.']),
+      ].join('\n'));
+      if (otro) {
+        messages.push(pin2(otro.p, 'Punto para ver la tormenta', otro.stop?.label ?? ''));
+        const cambios = (obj.cambios ?? 0) + 1;
+        guardarObjetivo(otro); state.objetivo.cambios = cambios;
+      }
+    }
+  }
+}
+
 /* ---------- 🛰️ Aviso del satélite en días de caza (sin modo caza) ---------- */
 // Tormenta nueva o creciendo, fuerte o con topes que sobresalen, o con un salto de rayos (GLM), en cualquier parte del Pasillo.
 // Una vez por tormenta y como máximo un aviso cada 30 min. Si el modo caza está prendido, ese avisa (con tu ubicación).
@@ -897,7 +1061,10 @@ if (!state.chase.on && satHunt && (REPLAY || !quiet)) {
     const rayos = (c) => (c.rayos_10min == null ? '' : c.salto_rayos ? `\n   ⚡⚡ <b>Salto de rayos</b>: ${c.rayos_10min} en 10 min (antes ${c.rayos_10min_antes}) · suele anticipar granizo, viento o rotación en 10–30 min`
       : c.rayos_10min ? ` · ${c.rayos_10min} rayos en 10 min` : '');
     const line = (c) => `• <b>${esc(c.fuerza)}</b> (${c.tope_min_C} °C${c.topes_sobresalientes ? `, ⚡ ${c.topes_sobresalientes} topes que sobresalen` : ''}) · <b>${esc(c.tendencia)}</b>${c.tornado ? ` · 🌪️ chances de tornado <b>${c.tornado.nivel}</b>` : ''}${rayos(c)}\n   ${esc(c.cerca_de)} · a ${c.d} km al ${c.from} de Leones${c.va_hacia ? ` · va al ${c.va_hacia}${c.kmh ? ` a ~${c.kmh} km/h` : ''}` : ''}`;
-    const hay = await intercept(HOME, nc);
+    // Ya hay un 🎯 vigente (se sigue arriba) o ya van 3 hoy: no se manda otro.
+    const vigente = state.objetivo?.d === today && !state.objetivo.cerrado;
+    const hay = objetivoMsg || vigente || (state.objDia?.d === today && state.objDia.n >= 3) ? null : await intercept(HOME, nc);
+    if (hay) guardarObjetivo(INTER);
     if (!hay) satEvent = null; // nada que hacer: no se manda (las ves en el panel)
     else {
     messages.push([

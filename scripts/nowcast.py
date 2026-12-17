@@ -1,8 +1,11 @@
 """Detector de tormentas en vivo con el satélite GOES-19 (NOAA, datos abiertos en AWS).
 
-Lee la temperatura de los topes de las nubes (banda 13, infrarrojo, cada 10 minutos) ahora y ~30 minutos
-antes, y busca núcleos de tormenta en el Pasillo: dónde están, qué tan fuertes son (topes fríos y topes
-que sobresalen, "overshooting tops"), si son nuevos o crecen, y hacia dónde se mueven.
+Lee la temperatura de los topes de las nubes (banda 13, infrarrojo, cada 10 minutos) y busca núcleos de
+tormenta en el Pasillo: dónde están, qué tan fuertes son (topes fríos y topes que sobresalen, "overshooting
+tops") y si son nuevos o crecen. Hacia dónde se mueven sale de SEGUIR cada núcleo en todas las imágenes de la
+última hora (una cada 10 min, como el loop de un radar) y ajustar una recta a su recorrido: con dos imágenes
+solas el punto más frío "salta" entre tormentas vecinas y el rumbo sale cualquiera. También dice qué tan
+confiable es el rumbo y si la tormenta viene doblando.
 Además cuenta los rayos (GLM, el detector de rayos del mismo satélite, cada 20 segundos) alrededor de cada
 núcleo en los últimos 10 minutos y en los 10 anteriores: un salto brusco suele anticipar el tiempo severo.
 
@@ -74,6 +77,113 @@ def list_frames(t):
         if m:
             ts = datetime(int(m[1]), 1, 1, int(m[3]), int(m[4]), tzinfo=timezone.utc) + timedelta(days=int(m[2]) - 1)
             out.append((ts, k))
+    return out
+
+
+def pick_series(now, minutos=70):
+    """Imágenes de los últimos `minutos` (de la más vieja a la más nueva)."""
+    frames = sorted(f for f in list_frames(now - timedelta(hours=1)) + list_frames(now) if f[0] <= now)
+    if not frames:
+        raise RuntimeError('sin imágenes GOES recientes')
+    last = frames[-1][0]
+    return [f for f in frames if f[0] >= last - timedelta(minutes=minutos)]
+
+
+# Núcleos de cada imagen ya leída: se guardan (son chicos) para no bajar 8 imágenes en cada vuelta del vigía.
+CACHE = os.environ.get('NUCLEOS_CACHE', os.path.join(os.path.dirname(os.path.abspath(OUT)), '..', '.nucleos-cache'))
+
+
+def cores_cached(key, need_grid=False):
+    f = os.path.join(CACHE, re.sub(r'[^\w.-]', '_', key) + '.json')
+    if not need_grid and os.path.exists(f):
+        try:
+            return json.load(open(f)), None
+        except Exception:
+            pass
+    cores, grid = cells_of(key)
+    try:
+        os.makedirs(CACHE, exist_ok=True)
+        json.dump(cores, open(f, 'w'))
+    except Exception:
+        pass
+    return cores, grid
+
+
+def fit(pts):
+    """Recta por mínimos cuadrados a [(horas, lat, lon)]: velocidad (dlat/h, dlon/h) y error medio en km."""
+    t = np.array([p[0] for p in pts]); la = np.array([p[1] for p in pts]); lo = np.array([p[2] for p in pts])
+    A = np.vstack([t, np.ones_like(t)]).T
+    (vla, a0), (vlo, b0) = np.linalg.lstsq(A, la, rcond=None)[0], np.linalg.lstsq(A, lo, rcond=None)[0]
+    c = math.cos(math.radians(float(la.mean())))
+    res = np.hypot((la - (vla * t + a0)) * 111.2, (lo - (vlo * t + b0)) * 111.2 * c)
+    return float(vla), float(vlo), float(np.sqrt((res ** 2).mean()))
+
+
+def vel(vla, vlo, lat):
+    e, n = vlo * 111.2 * math.cos(math.radians(lat)), vla * 111.2
+    return (math.degrees(math.atan2(e, n)) + 360) % 360, math.hypot(e, n)
+
+
+def rastro(core, serie):
+    """Sigue un núcleo hacia atrás por las imágenes anteriores. `serie` = [(hora, núcleos)] de vieja a nueva;
+    el núcleo es de la última. Devuelve [(horas desde la última (≤ 0), lat, lon, tope_K, area)] de nuevo a viejo."""
+    t_last = serie[-1][0]
+    pts = [(0.0, core['lat'], core['lon'], core['tope_min_K'], core['area_km2'])]
+    v, fallas = None, 0
+    for t, cores in reversed(serie[:-1]):
+        h = (t - t_last).total_seconds() / 3600
+        dt = h - pts[-1][0]  # negativo
+        if v:
+            plat, plon = pts[-1][1] + v[0] * dt, pts[-1][2] + v[1] * dt
+            radio = 12 + 45 * abs(dt)
+        else:
+            plat, plon = pts[-1][1], pts[-1][2]
+            radio = 8 + 80 * abs(dt)  # hasta ~90 km/h
+        best = None
+        for o in cores:
+            d = km((plat, plon), (o['lat'], o['lon']))
+            if d > radio:
+                continue
+            sc = d + 0.8 * abs(o['tope_min_K'] - pts[-1][3]) + 6 * abs(math.log(max(o['area_km2'], 50) / max(pts[-1][4], 50)))
+            if best is None or sc < best[0]:
+                best = (sc, o)
+        if not best:
+            fallas += 1
+            if fallas > 1:
+                break
+            continue
+        o = best[1]
+        pts.append((h, o['lat'], o['lon'], o['tope_min_K'], o['area_km2']))
+        if len(pts) >= 3:
+            vla, vlo, _ = fit([(p[0], p[1], p[2]) for p in pts])
+            v = (vla, vlo)
+    return pts
+
+
+def movimiento(pts):
+    """Rumbo, velocidad y confianza a partir del recorrido de un núcleo (ver `rastro`)."""
+    n = len(pts)
+    if n < 3:
+        return None
+    span = -pts[-1][0] * 60
+    vla, vlo, rms = fit([(p[0], p[1], p[2]) for p in pts])
+    deg, spd = vel(vla, vlo, pts[0][1])
+    conf = 'alta' if span >= 50 and n >= 5 and rms <= 6 else 'media' if span >= 30 and n >= 4 and rms <= 10 else 'baja'
+    if spd > 100:
+        conf = 'baja'
+    out = dict(deg=deg, kmh=spd, conf=conf, rms=rms, span=span, doblando=None)
+    # ¿Viene doblando? Rumbo de la última media hora contra el de la anterior.
+    if n >= 6:
+        k = (n + 1) // 2
+        a = fit([(p[0], p[1], p[2]) for p in pts[:k + 1]])
+        b = fit([(p[0], p[1], p[2]) for p in pts[k - 1:]])
+        da, sa = vel(a[0], a[1], pts[0][1])
+        db, sb = vel(b[0], b[1], pts[0][1])
+        giro = (da - db + 540) % 360 - 180
+        if sa >= 10 and sb >= 10 and abs(giro) >= 30:
+            out.update(doblando='a la derecha' if giro > 0 else 'a la izquierda', giro=round(giro), deg=da, kmh=sa,
+                       conf='media' if conf == 'alta' else conf)
+    out['error_deg'] = {'alta': 15, 'media': 30, 'baja': 50}[out['conf']] + (15 if out['doblando'] else 0)
     return out
 
 
@@ -264,6 +374,26 @@ def steering_fn(t):
     return fn
 
 
+def blend_track(mv, steer):
+    """Rumbo final y su confianza. Un recorrido firme de 1 h manda (aunque el pronóstico diga otra cosa: hoy las
+    tormentas doblaron al sur y el pronóstico decía este). Con recorrido corto se mezcla con el del pronóstico."""
+    if mv and mv['conf'] == 'alta':
+        return mv['deg'], mv['kmh'], 'satélite (1 h)', 'alta'
+    if mv and mv['conf'] == 'media':
+        if steer:
+            diff = abs((mv['deg'] - steer[0] + 540) % 360 - 180)
+            if diff <= 60 and not mv['doblando']:
+                ang = math.degrees(math.atan2(0.7 * math.sin(math.radians(mv['deg'])) + 0.3 * math.sin(math.radians(steer[0])),
+                                              0.7 * math.cos(math.radians(mv['deg'])) + 0.3 * math.cos(math.radians(steer[0]))))
+                return (ang + 360) % 360, 0.7 * mv['kmh'] + 0.3 * steer[1], 'satélite + pronóstico', 'media'
+        return mv['deg'], mv['kmh'], 'satélite', 'media'
+    if steer:
+        return steer[0], steer[1], 'pronóstico', 'baja'
+    if mv:
+        return mv['deg'], mv['kmh'], 'satélite', 'baja'
+    return None, None, None, None
+
+
 def blend(own, steer):
     """Dirección y velocidad finales: la del satélite si coincide con el pronóstico; si no, la del pronóstico."""
     if own and steer:
@@ -405,20 +535,32 @@ def main():
     # NOWCAST_AT=2026-11-03T21:40 permite revisar un momento pasado (pruebas).
     at = os.environ.get('NOWCAST_AT')
     now = datetime.fromisoformat(at).replace(tzinfo=timezone.utc) if at else datetime.now(timezone.utc)
-    (t1, k1), prev = pick_frames(now)
-    c1, grid = cells_of(k1)
-    c0, grid0 = cells_of(prev[1]) if prev else ([], None)
+    serie_f = pick_series(now)
+    (t1, k1) = serie_f[-1]
+    target = t1 - timedelta(minutes=30)
+    prev = min((f for f in serie_f if f[0] <= t1 - timedelta(minutes=20)), key=lambda f: abs((f[0] - target).total_seconds()), default=None)
+    c1, grid = cores_cached(k1, need_grid=True)
+    c0, grid0 = cores_cached(prev[1], need_grid=True) if prev else ([], None)
     dt_h = (t1 - prev[0]).total_seconds() / 3600 if prev else None
+    serie = []
+    for t, k in serie_f[:-1]:
+        try:
+            serie.append((t, c0 if prev and k == prev[1] else cores_cached(k)[0]))
+        except Exception as e:
+            print('nowcast: no pude leer', k, e)
+    serie.append((t1, c1))
     steer = steering_fn(t1)
     t_valid = t1 + timedelta(minutes=5)  # la imagen se escanea en ~10 min: tomamos la mitad
     cells = []
     for c in c1:
         p = (c['lat'], c['lon'])
-        # Emparejar con el núcleo más cercano de la imagen anterior (≤ 60 km en ~30 min).
-        m = min(c0, key=lambda o: km(p, (o['lat'], o['lon'])), default=None)
-        d = km(p, (m['lat'], m['lon'])) if m else 1e9
-        if m and d > 60:
-            m = None
+        # Recorrido de la última hora; "m" = dónde estaba hace ~30 min (para la tendencia).
+        pts = rastro(c, serie)
+        m = None
+        if len(pts) > 1:
+            q = min(pts[1:], key=lambda x: abs(x[0] + 0.5))
+            if abs(q[0] + 0.5) <= 0.2:
+                m = {'lat': q[1], 'lon': q[2], 'tope_min_K': q[3], 'area_km2': q[4]}
         tmin = c['tope_min_K'] - 273.15
         fuerza = 'muy fuerte' if tmin < -63 else 'fuerte' if tmin < -52 else 'moderada'
         town = min(TOWNS, key=lambda t: km(p, (t[1], t[2])))
@@ -429,14 +571,12 @@ def main():
             ratio = c['area_km2'] / max(m['area_km2'], 1)
             dT = c['tope_min_K'] - m['tope_min_K']
             tend = 'creciendo' if dT < -4 or (ratio > 1.4 and dT <= 0) else 'debilitándose' if dT > 4 or (ratio < 0.7 and dT >= 0) else 'estable'
-            mov = bearing((m['lat'], m['lon']), p)
-            spd = d / dt_h if dt_h else None
-            # Si el tamaño cambió mucho (se juntó o se partió) o la velocidad es irreal, el movimiento no es confiable.
-            if not (0.6 <= ratio <= 1.7) or (spd and spd > 90):
-                mov, spd = None, None
         else:
-            tend, mov, spd = 'nueva', None, None
-        mdeg, kmh, fuente = blend((mov, spd) if mov is not None and spd and spd >= 10 else None, steer(p))
+            tend = 'nueva' if len(pts) == 1 else 'estable'
+        mv = movimiento(pts)
+        if mv and mv['kmh'] < 8:
+            mv = dict(mv, deg=None)  # casi quieta: sin rumbo
+        mdeg, kmh, fuente, conf = blend_track(mv if mv and mv['deg'] is not None else None, steer(p))
         cells.append({
             'lat': round(c['lat'], 2), 'lon': round(c['lon'], 2),
             'cerca_de': f'sobre {town[0]}' if dt < 8 else f"{round(dt)} km al {rumbo(bearing((town[1], town[2]), p))} de {town[0]}",
@@ -447,6 +587,11 @@ def main():
             'va_hacia': rumbo(mdeg) if mdeg is not None else None,
             'kmh': round(kmh) if kmh else None,
             'mov_deg': round(mdeg) if mdeg is not None else None, 'mov_fuente': fuente,
+            # Qué tan confiable es el rumbo: alta = la siguió 1 h en línea recta; media = 30–50 min o viene doblando;
+            # baja = recién nace o salta (se usa el pronóstico). error_deg = para cuántos grados puede irse.
+            'mov_confianza': conf, 'mov_error_deg': (mv['error_deg'] if mv and conf != 'baja' else 50) if mdeg is not None else None,
+            'doblando': (mv or {}).get('doblando'), 'seguida_min': round(-pts[-1][0] * 60),
+            'rastro': [[round(x[1], 2), round(x[2], 2), round(-x[0] * 60)] for x in pts[:8]],
             'cambio_tope_C': round(c['tope_min_K'] - m['tope_min_K'], 1) if m else None,  # negativo = se enfría = se intensifica
             '_iy': c['iy'], '_ix': c['ix'],
         })
@@ -473,7 +618,9 @@ def main():
                      'area_km2 = nube < −38 °C en ese radio. Más frío = más fuerte (< −52 °C fuerte, < −63 °C muy fuerte). '
                      '"topes_sobresalientes" > 0 = la corriente ascendente perfora el yunque: señal típica de supercelda. '
                      '"nueva" = no estaba en la imagen anterior; "creciendo" = se agrandó o se enfrió. "cambio_tope_C" negativo = se intensifica. '
-                     'El movimiento (va_hacia/kmh/mov_deg) combina el del satélite con el del pronóstico; '
+                     'El movimiento (va_hacia/kmh/mov_deg) sale de seguir el núcleo en las imágenes de la última hora '
+                     '(rastro = [lat, lon, minutos atrás]); mov_confianza alta = recorrido firme de 1 h; doblando = cambió de rumbo; '
+                     'si es baja se usa el del pronóstico; '
                      'con él se estima la posición actual (lat/lon son de la hora del satélite). '
                      '"rayos_10min" = rayos a menos de 30 km en los últimos 10 min (GLM); "salto_rayos" = la tasa se duplicó '
                      'y pasa de 5 por minuto: suele anticipar granizo, viento fuerte o rotación en 10–30 min.',
