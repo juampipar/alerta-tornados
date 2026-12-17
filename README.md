@@ -24,7 +24,7 @@ Todo corre gratis en **GitHub Actions** (workflow `Publicar panel`, cada ~10–2
 | 1. Pronóstico | `build-data.mjs` | Open-Meteo (modelos globales), cada 2 h | `forecast.json`: potencial 0–100 por pueblo y grilla, ingredientes, movimiento de tormentas |
 | 2. Avisos oficiales | `build-data.mjs` | SMN (CAP), cada corrida | `smn.json`: avisos, incluidos los de muy corto plazo |
 | 3. Lluvia del modelo SMN | `build-wrf.py` | WRF 4 km del SMN (AWS), 4 corridas/día | `wrf/*.png`: lluvia pronosticada hora por hora |
-| 4. Tormentas en vivo | `nowcast.py` | Satélite GOES-19 banda 13 y rayos GLM (NOAA, AWS), cada 10 min | `nowcast.json`: núcleos de tormenta (tope, topes que sobresalen, si crecen, movimiento, rayos en 10 min y **salto de rayos**) + zooms `img/nucleo_*.png` |
+| 4. Tormentas en vivo | `nowcast.py` | Satélite GOES-19 banda 13 y rayos GLM (NOAA, AWS), cada 10 min | `nowcast.json`: núcleos de tormenta (tope, topes que sobresalen, si crecen, movimiento seguido 1 h con su confianza y si viene doblando, rayos en 10 min y **salto de rayos**) + zooms `img/nucleo_*.png` |
 | 5. Imágenes para la IA | `build-images.py` | GOES (NASA GIBS) + WRF | `img/*.png`: satélite ahora y hace 1 h, visible, lluvia del modelo, con pueblos y avisos dibujados |
 | 6. Decisión y avisos | `alert.mjs` | todo lo anterior + Telegram + OpenStreetMap + Gemini | `brief.json` (resumen para IA) y mensajes de Telegram |
 
@@ -128,7 +128,7 @@ GitHub corre los cron "cada 10 min" cuando puede: con mucha carga, cada 1 a 6 ho
 
 - **🗺️ Mapas y pines en Telegram** (`scripts/mapa.py`): los avisos de tormenta (modo caza, granizo, satélite, tormenta hacia Leones) traen un mapa con rutas y pueblos de fondo (OpenStreetMap), cada tormenta con su camino (+30 y +60 min) y la zona donde suele caer el granizo (en las fuertes), vos en azul y en verde adónde ir o hacia dónde escapar. Además un **pin** de Telegram del punto (parada, punto para ver la tormenta o escape): se toca y se abre en el mapa del celular para navegar.
 
-- **📋 Plan de caza con pasos** (aviso del día y cambio de plan): 1) a qué hora salir y a qué base rural ir; 2) de qué hora a qué hora esperar y hacia dónde mirar; 3) si nace una tormenta, el 🎯; 4) **hora de decidir**: si no nació nada a menos de 60 km, volver (o el plan B, otra zona a menos de 1 h 30 de la base); 5) puesta del sol. El vigía sigue el plan: a la hora de decidir avisa qué hacer según el satélite, y 30 min antes de que se ponga el sol avisa que hay que volver. **Ya en camino** (desde 1 h antes de la ventana) el pronóstico no cambia el plan: avisa "seguí el plan, ahora manda el satélite" (solo cambia si aparece una zona 15 puntos mejor). La IA recibe el plan y no lo contradice.
+- **📋 Plan de caza con pasos** (aviso del día y cambio de plan): 1) a qué hora salir y a qué base rural ir; 2) de qué hora a qué hora esperar y hacia dónde mirar; 3) si nace una tormenta, el 🎯; 4) **hora de decidir**: si no nació nada a menos de 60 km, volver (o el plan B, otra zona a menos de 1 h 30 de la base); 5) puesta del sol. El vigía sigue el plan: a la hora de decidir avisa qué hacer según el satélite, y 30 min antes de que se ponga el sol avisa que hay que volver. **Ya en camino** (desde 1 h antes de la ventana) el pronóstico no cambia el plan: avisa "seguí el plan, ahora manda el satélite" (solo cambia si aparece una zona 15 puntos mejor). Antes de salir, el plan cambia como mucho una vez por día y solo por algo grande: que baje de 50 o 20 puntos, o que otra zona esté 15 puntos mejor. La IA recibe el plan y no lo contradice.
 
 - **👀 Guía visual y 📡 cómo leer el radar del SMN** (modo caza): la primera vez que aparece una tormenta en la salida (o con **/guia**) llega qué mirar en el cielo (base, nube pared, rotación, embudo, cortina de granizo, viento de entrada) y cómo leer el radar del SMN (colores, el "gancho", la animación), con los rumbos de esa tormenta (en el hemisferio sur la rotación está atrás a la izquierda de su camino y el granizo adelante a la derecha). Los avisos traen el link al radar del SMN. El radar no se lee automáticamente: el sitio del SMN bloquea el acceso automático (Cloudflare) y su API pide usuario.
 
@@ -161,10 +161,38 @@ GitHub corre los cron "cada 10 min" cuando puede: con mucha carga, cada 1 a 6 ho
 - 📢 aviso del SMN en tu ubicación: uno por día y por nivel (varios avisos iguales = uno). Si en esa vuelta salió el ⛈️,
   va adentro de ese mensaje.
 - 📋 plan: "seguí el plan", "hora de decidir" y "volvé" solo si saliste (modo caza prendido con /caza o tu ubicación).
-  Si estás en casa, no te dice que vuelvas. Cambios de plan antes de salir: máximo 2 por día.
+  Si estás en casa, no te dice que vuelvas. Cambios de plan antes de salir: máximo 1 por día, y solo por algo grande.
+
+**Más seguro, menos idas y vueltas (17/12/2026).** El 17/12 el 🎯 de las 16:09 (cerca de Monte Leña) y el de las 18:38
+(17 km al sur de Leones) fallaron: las tormentas doblaron y la app calculaba el rumbo con solo dos imágenes (salían
+rumbos que saltaban de norte a oeste). Ahora:
+- **Rumbo con 1 hora de satélite** (`rastro` y `movimiento` en `scripts/nowcast.py`): cada tormenta se sigue hacia atrás
+  en las imágenes de la última hora (cada 10 min) y el rumbo es la recta que mejor pasa por esas posiciones. Trae
+  **confianza**: *alta* (seguida ≥ 50 min, en línea recta), *media* (≥ 30 min) o *baja* (recién aparece o salta entre
+  tormentas), el margen de error del rumbo y si **viene doblando** (la primera y la segunda media hora difieren ≥ 30°: se
+  usa el rumbo nuevo). Probado con la tarde del 17/12 (127 casos, error de dónde está a los 30 min): con confianza alta,
+  mediana 12 km (antes 17) y 3 de 27 casos errados por más de 25 km (antes 7). Con confianza baja el error es de 30–40 km:
+  por eso con esas no se manda a ningún punto.
+- **🎯 solo con rumbo firme** (alta o media) y a menos de 80 min (alta) o 55 min (media). El punto tiene que quedar a 10
+  km o más del camino **aunque el rumbo se corra** su margen de error (±15–40°), y no cruzar por delante en ninguno de los
+  casos. El mensaje dice qué tan firme es el rumbo, **dónde va a estar la tormenta ahora, en 30 min y en 1 h**, y entre
+  cuántos km pasa si se desvía.
+- **Seguimiento del punto**: en cada vuelta se busca la tormenta en la imagen nueva. Si sigue bien, **silencio**. Si el
+  punto ya no sirve (se deshizo, pasaría encima o del lado del granizo, muy lejos, o ya pasó cuando llegues), **un solo
+  aviso** con un punto nuevo si hay (máximo 2 cambios por día). "Cambió de rumbo" solo con rumbo firme, y "pasaría lejos"
+  recién cuando lo confirman dos imágenes seguidas; el peligro se avisa enseguida.
+- **Máximo 3 🎯 por día.** Mientras hay un punto vigente no llega otro.
+- **"Esperá, el rumbo no es firme"** (modo caza): si cerca hay una tormenta con chances de tornado pero el rumbo es dudoso o
+  viene doblando, llega un aviso (máximo 2 por día): dónde está, hacia dónde parece ir y "te mando el 🎯 apenas se
+  afirme". En cada vuelta se prueba de nuevo y solo se escribe si sale el punto.
+- **Escape sin idas y vueltas**: con rumbo dudoso, alejarse en línea recta; si hace menos de 30 min se dijo otra
+  dirección que todavía te aleja, se mantiene. Si la tormenta es enorme y está encima tuyo (el núcleo salta de un lado al
+  otro), "buscá techo y quedate" en lugar de "movete 12 km" (no salís de abajo). En esa vuelta no llega además un
+  "esperá" del camino a la base que lo contradiga.
+- **Día de caza**: un solo aviso por día (antes, otro si subía 10 puntos).
 Cada 10 minutos el vigía revisa los datos y manda estos mensajes:
 
-- 🌪️ **Día de caza**: hoy o mañana alguna zona llega a **60** o más (de **50 a 59** llega igual, como 🟠 **día posible**: potencial moderado). Trae la mejor zona, la hora pico, a qué hora salir desde Leones, hacia dónde van las tormentas, los ingredientes explicados (energía, cizalladura, giro cerca del suelo, base de nube), otras zonas y la ruta en Google Maps. Uno por día, y otro si sube 10 puntos. Entre las 23 y las 7 h no se manda.
+- 🌪️ **Día de caza**: hoy o mañana alguna zona llega a **60** o más (de **50 a 59** llega igual, como 🟠 **día posible**: potencial moderado). Trae la mejor zona, la hora pico, a qué hora salir desde Leones, hacia dónde van las tormentas, los ingredientes explicados (energía, cizalladura, giro cerca del suelo, base de nube), otras zonas y la ruta en Google Maps. Uno solo por día (no se repite aunque suba el puntaje). Entre las 23 y las 7 h no se manda.
 - 🚨 **¡Ya se están formando!**: solo en un día de caza, cuando el SMN emite un aviso a corto plazo cerca de Leones (200 km) o de las zonas marcadas (80 km). Es la confirmación de que lo que marcaba el pronóstico está pasando. Los avisos del SMN de días comunes **no** se mandan (son muchos y casi nunca son de tornado).
 - ⛈️ **Tormenta fuerte hacia Leones** (todos los días, no solo de caza; cada 10 min): una tormenta fuerte viene hacia Leones en las próximas 2 h, o un aviso a corto plazo del SMN cubre Leones. Lógica en `lib/tormenta.mjs`, la misma que la tarjeta ⛈️ del panel (que usa tu ubicación).
   - **Qué tan seguro es que llegue**: 🔴 muy probable / 🟠 probable / 🟡 posible, pero no es seguro. Suma si viene derecho (con ±20° de error de dirección), si falta poco, si el satélite confirma el movimiento y si crece; resta si pasa de costado, si falta más de 1 h o si se debilita. Un aviso del SMN solo (sin tormenta en el satélite) es 🟠, porque cubre una zona grande.
