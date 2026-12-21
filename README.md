@@ -190,6 +190,14 @@ rumbos que saltaban de norte a oeste). Ahora:
   otro), "buscá techo y quedate" en lugar de "movete 12 km" (no salís de abajo). En esa vuelta no llega además un
   "esperá" del camino a la base que lo contradiga.
 - **Día de caza**: un solo aviso por día (antes, otro si subía 10 puntos).
+
+**🙋 /ahora y foto del radar (21/12/2026).** Mandá **/ahora** al bot (o **una captura del radar del SMN**) y en la próxima
+vuelta del vigía (hasta 10 min) te contesta **siempre**, desde tu ubicación en tiempo real si la compartiste (si no, desde
+Leones): "andá al punto 🎯" (con ruta y pin), "seguí con el punto que te mandé", "esperá: el rumbo no es firme" (con dónde
+está la mejor y hacia dónde va), "movete/buscá techo" si tenés una cerca, o "quedate: no hay nada". La decisión la calcula la
+app; la IA (Gemini) la explica y, si mandaste la foto, la mira: cuál tormenta se ve mejor, si hay un *posible gancho* (solo
+si se ve claro) y si es la misma del punto. Para que se ubique, que en la captura se vean nombres de pueblos o rutas.
+Hasta 15 respuestas de la IA por día, aparte de las otras.
 Cada 10 minutos el vigía revisa los datos y manda estos mensajes:
 
 - 🌪️ **Día de caza**: hoy o mañana alguna zona llega a **60** o más (de **50 a 59** llega igual, como 🟠 **día posible**: potencial moderado). Trae la mejor zona, la hora pico, a qué hora salir desde Leones, hacia dónde van las tormentas, los ingredientes explicados (energía, cizalladura, giro cerca del suelo, base de nube), otras zonas y la ruta en Google Maps. Uno solo por día (no se repite aunque suba el puntaje). Entre las 23 y las 7 h no se manda.

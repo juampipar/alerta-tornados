@@ -472,7 +472,7 @@ pueblos marcados, LEONES (la base, rombo celeste) y los avisos a corto plazo del
 Usá las imágenes para decir DÓNDE se está formando algo ahora (cerca de qué pueblo), si crece, hacia dónde va y si conviene
 moverse para quedar de costado. Si las imágenes no muestran nada importante cerca, decilo. No inventes lo que no se ve.`;
 
-async function aiAdvice(brief, focus) {
+async function aiAdvice(brief, focus, extra = []) {
   const key = env.GEMINI_API_KEY;
   if (!key) return null;
   const imgs = await aiImages();
@@ -480,6 +480,10 @@ async function aiAdvice(brief, focus) {
   for (const im of imgs) {
     parts.push({ text: `Imagen: ${im.que_es} (${im.hora} h)` });
     parts.push({ inline_data: { mime_type: 'image/png', data: im.data } });
+  }
+  for (const im of extra) {
+    parts.push({ text: `Imagen: ${im.que_es}` });
+    parts.push({ inline_data: { mime_type: im.mime, data: im.data } });
   }
   // Modelo principal y uno más liviano de respaldo; reintentos si está saturado (503) o con límite (429).
   const models = [...new Set([env.GEMINI_MODEL || 'gemini-flash-latest', 'gemini-flash-lite-latest'])];
@@ -667,6 +671,10 @@ async function readTelegram() {
       if (/^\/?guia\b|^\/?guía\b/.test(txt)) state.chase.pideGuia = true;
       if (/^\/?(fin|stop|basta)\b/.test(txt)) { state.chase.on = false; chaseOut.push('🏁 <b>Modo caza apagado.</b> Buen regreso.'); }
       if (/^\/?estado\b/.test(txt)) state.chase.force = true;
+      // 🙋 /ahora (o una captura del radar): qué hacer YA, siempre con respuesta.
+      if (/^\/?(ahora|donde|dónde|adonde|adónde)\b/.test(txt)) state.pideAhora = { t: m.date * 1000 };
+      const foto = m.photo?.length ? m.photo[m.photo.length - 1] : m.document && /^image\//.test(m.document.mime_type || '') ? m.document : null;
+      if (foto) state.fotoRadar = { id: foto.file_id, cap: (m.caption || '').slice(0, 300), t: m.date * 1000 };
       // 📋 Reportes de lo que pasó de verdad (ver lib/reportes.mjs).
       if (/^\/?reporte(@\w+)?(\s|$)/.test(txt)) (state.reportesPend ??= []).push({ txt: m.text, t: m.date * 1000 });
       if (/^\/?reportes\b/.test(txt)) state.pideReportes = true;
@@ -691,7 +699,7 @@ if (state.chase.on) {
   } else if (state.chase.welcome) {
     state.chase.welcome = false;
     chaseOut.push(loc ? '🎯 <b>Modo caza activado.</b> Tengo tu ubicación: te aviso si nace, crece o se acerca una tormenta. /fin para apagarlo.'
-      : '🎯 <b>Modo caza activado.</b> Compartime tu <b>ubicación en tiempo real</b> (📎 → Ubicación → Compartir en tiempo real) para decirte adónde moverte. /guia: qué mirar en el cielo y en el radar. /fin para apagarlo.');
+      : '🎯 <b>Modo caza activado.</b> Compartime tu <b>ubicación en tiempo real</b> (📎 → Ubicación → Compartir en tiempo real) para decirte adónde moverte. /guia: qué mirar en el cielo y en el radar. /ahora (o una foto del radar): qué hacer ya. /fin para apagarlo.');
   }
 }
 
@@ -1085,6 +1093,86 @@ if (!state.chase.on && satHunt && (REPLAY || !quiet)) {
   }
 }
 
+/* ---------- 🙋 /ahora o foto del radar: qué hacer YA (siempre contesta) ---------- */
+// Desde tu ubicación en tiempo real si está fresca, si no desde Leones. La decisión (ir, esperar, escapar, quedarse)
+// la calcula la app; la IA solo la explica y mira la foto del radar si la mandaste.
+async function bajarFoto(id) {
+  const tk = env.TELEGRAM_BOT_TOKEN;
+  if (!tk) return null;
+  try {
+    const j = await (await fetch(`https://api.telegram.org/bot${tk}/getFile?file_id=${encodeURIComponent(id)}`)).json();
+    if (!j.ok) return null;
+    const r = await fetch(`https://api.telegram.org/file/bot${tk}/${j.result.file_path}`);
+    if (!r.ok) return null;
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length > 15e6) return null;
+    const ext = j.result.file_path.split('.').pop().toLowerCase();
+    return { data: buf.toString('base64'), mime: ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg' };
+  } catch (e) { console.error('foto de Telegram falló:', e.message); return null; }
+}
+let ahora = null;
+if (!REPLAY && (state.pideAhora || state.fotoRadar)) {
+  ahora = { foto: state.fotoRadar ?? null, img: null };
+  delete state.pideAhora; delete state.fotoRadar;
+  if (ahora.foto && NOW - ahora.foto.t < 40 * 60e3) ahora.img = await bajarFoto(ahora.foto.id);
+  let nc = null;
+  try { nc = JSON.parse(await readFile(`${dir}/nowcast.json`, 'utf8')); } catch { /* sin satélite */ }
+  const fresco = nc?.hora_utc && NOW - Date.parse(nc.hora_utc) < 90 * 60e3;
+  const loc = state.chase?.loc && NOW - state.chase.loc.t < 90 * 60e3 ? state.chase.loc : null;
+  const me = loc ?? HOME, tuyo = loc ? 'tuyo' : 'de Leones';
+  ahora.loc = loc;
+  const cores = (fresco ? nc.celulas : []).map((c0) => {
+    const e = coreAt(c0, nc.hora_utc, NOW), c = { ...c0, lat: e.lat, lon: e.lon };
+    return { ...c, d: Math.round(km(me, c)), from: rumbo(bearing(me, c)) };
+  }).sort((a, b) => a.d - b.d);
+  for (const c of cores) c.tornado = potencialTornado(c, data, NOW, { aislada: !cores.some((o) => o !== c && km(o, c) < 40) });
+  const fuerte = (c) => c.fuerza !== 'moderada' || c.topes_sobresalientes > 0;
+  const obj = state.objetivo?.d === today && !state.objetivo.cerrado ? state.objetivo : null;
+  const cerca = cores.find((c) => c.d <= 25 && fuerte(c));
+  const lines = [];
+  let que, pin = null;
+  if (!fresco) {
+    que = 'no tengo satélite reciente: mirá el radar del SMN';
+  } else if (cerca) {
+    const ex = await escapeLines(cerca, me);
+    que = REFUGIO ? 'buscá techo firme y quedate ahí' : ESCAPE ? `movete ~${ESCAPE.km} km hacia el ${ESCAPE.hacia}` : 'quedate: se está alejando';
+    lines.push(`⚠️ <b>Tormenta ${esc(cerca.fuerza)} a ${cerca.d} km al ${cerca.from} ${tuyo}</b> (${cerca.tope_min_C} °C) · ${esc(cerca.cerca_de)}`, ...ex);
+    if (ESCAPE && !REFUGIO) pin = { p: ESCAPE, t: `Alejate hasta acá (${ESCAPE.hacia})`, a: ESCAPE.punto ?? '' };
+  } else if (obj) {
+    const c = buscarObjetivo(obj, nc);
+    que = `seguí con el punto 🎯 que te mandé${obj.label ? ` (${obj.label})` : ''}`;
+    lines.push(c ? `La tormenta sigue: ahora está ${esc(cercaDe(c))}. ${rumboLine(c, false)}` : 'En la última imagen no la encuentro bien; si en la próxima tampoco, te aviso.',
+      `<a href="${ruta(obj.base)}">🗺️ Ruta al punto</a>`);
+  } else if (await intercept(me, nc)) {
+    que = INTER.quedate ? 'quedate donde estás: la vas a ver pasar de costado' : `andá al punto 🎯${INTER.stop ? ` (${INTER.stop.label})` : ''}: llegás en ~${INTER.llegas_min} min`;
+    lines.push(...interceptLines(INTER));
+    pin = { p: INTER.p, t: 'Punto para ver la tormenta', a: INTER.stop?.label ?? '' };
+    guardarObjetivo(INTER);
+  } else {
+    // Sin punto: la mejor candidata y por qué no se va (todavía).
+    const T = { alta: 2, media: 1 };
+    const c = cores.filter((o) => o.d <= 150 && fuerte(o) && T[o.tornado?.nivel]).sort((x, y) => T[y.tornado.nivel] - T[x.tornado.nivel] || x.d - y.d)[0];
+    if (c) {
+      const firme = c.mov_confianza === 'alta' || c.mov_confianza === 'media';
+      const dv = dondeVa(c);
+      que = firme ? 'no vayas: a esa no llegás de costado con el camino limpio' : 'esperá: el rumbo de la mejor todavía no es firme';
+      lines.push(`🌪️ <b>La mejor: chances de tornado ${c.tornado.nivel}</b> · a <b>${c.d} km al ${c.from}</b> ${tuyo} · ${esc(c.fuerza)} (${c.tope_min_C} °C) · ${esc(c.cerca_de)}`,
+        rumboLine(c, false), ...(dv ? [`${dv} <i>(si sigue igual)</i>`] : []),
+        firme ? 'Se aleja, va muy rápido o hay lluvia en el medio: no hay un punto seguro para verla de costado.' : 'Mandá /ahora de nuevo en 15–20 min (o una foto del radar): con el rumbo firme te doy el punto.');
+    } else que = 'quedate: no hay tormentas con chances de tornado a menos de 150 km';
+  }
+  ahora.que = que;
+  const n = cores.filter((c) => c.d <= 150 && fuerte(c)).length;
+  messages.push([
+    `👉 <b>QUÉ HACER: ${esc(que)}</b>`,
+    '',
+    `🙋 <b>Respuesta a tu ${ahora.foto ? 'foto del radar' : '/ahora'}</b> <i>(desde ${loc ? 'tu ubicación' : 'Leones'} · satélite de las ${nc?.hora ?? '–'} h)</i>`,
+    ...lines,
+    ...(n ? [`🛰️ ${n} tormenta${n > 1 ? 's' : ''} fuerte${n > 1 ? 's' : ''} a menos de 150 km ${tuyo}.`] : []),
+    `<a href="${RADAR_SMN}">📡 Radar SMN</a> · <a href="${PANEL}">🗺️ Panel</a>${loc ? '' : '\n<i>Compartí tu ubicación en tiempo real para calcular desde donde estés.</i>'}`,
+  ].join('\n'));
+  if (pin) messages.push(pin2(pin.p, pin.t, pin.a));
+}
 
 let brief = null;
 if (data) {
@@ -1097,7 +1185,7 @@ if (data) {
   if (!REPLAY) await writeFile(`${dir}/brief.json`, JSON.stringify(brief, null, 1));
 }
 state.iaDia = state.iaDia?.d === today ? state.iaDia : { d: today, n: 0 };
-if (brief && messages.length && !env.DRY_RUN && (pedirIA || chaseEvent || (satEvent && INTER)) && state.iaDia.n < 5) {
+if (brief && messages.length && !env.DRY_RUN && !ahora && (pedirIA || chaseEvent || (satEvent && INTER)) && state.iaDia.n < 5) {
   state.iaDia.n++;
   const focus = satEvent && !chaseEvent ? `AVISO DEL SATÉLITE: nació o crece una tormenta fuerte en el Pasillo (ver nucleos_satelite). El usuario está en Leones. Si existe "intercepcion", recomendá ESE punto; si no existe, decí que NO conviene salir (se aleja o no se llega de costado) y que el sistema avisa si aparece una a la que llegue.`
     : chaseEvent ? `MODO CAZA: el usuario está en la ruta (ver "vos"). Decile exactamente qué hacer ahora con las tormentas detectadas por satélite (${chaseEvent.tipo === 'cerca' ? 'hay una tormenta cerca: priorizá su seguridad' : 'hay tormentas nuevas o creciendo'}): si existe "escape", decí hacia dónde moverse; si existe "intercepcion", recomendá ESE punto; si no existe ninguno de los dos, decí que se quede y NO persiga (se aleja o no se llega de costado).`
@@ -1105,6 +1193,25 @@ if (brief && messages.length && !env.DRY_RUN && (pedirIA || chaseEvent || (satEv
     : 'el día de caza: a dónde ir, a qué hora salir y qué hacer al llegar';
   const adv = await aiAdvice(brief, focus);
   if (adv) messages.push(`🤖 <b>Qué haría yo</b> <i>(IA, con los datos de arriba)</i>\n${esc(adv).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/^\s*[*-]\s+/gm, '• ')}\n<i>Es una sugerencia: manda el radar y tu criterio.</i>`);
+}
+
+// 🤖 para /ahora: explica la decisión de arriba y, si mandaste una foto del radar, la mira (hasta 15 por día).
+const GUIA_FOTO = `La ÚLTIMA imagen es una CAPTURA DEL RADAR DEL SMN que mandó el usuario (reflectividad: verde = lluvia,
+amarillo/naranja = fuerte, rojo/violeta/blanco = muy fuerte o granizo). Ubicate con los nombres de pueblos o rutas que se vean.
+En 3 a 5 líneas cortas: 1) cuál tormenta de la foto se ve mejor para un tornado (sola, compacta, con núcleo rojo o violeta) y
+cerca de qué pueblo; 2) si del lado de atrás (oeste o sudoeste) tiene forma de gancho, coma, "6" o riñón: decí "posible gancho"
+SOLO si se ve claro; si no se ve, decí que no se ve; 3) si es la misma tormenta del punto ("intercepcion") o del "escape" del
+JSON, u otra; 4) recordá que del lado sur o este de los núcleos cae el granizo. Si la foto no es un radar o no se entiende,
+decilo y no inventes.`;
+if (ahora && brief && !env.DRY_RUN) {
+  state.iaAhora = state.iaAhora?.d === today ? state.iaAhora : { d: today, n: 0 };
+  if (state.iaAhora.n < 15) {
+    state.iaAhora.n++;
+    const focus = `PREGUNTA EN EL MOMENTO (/ahora${ahora.img ? ' con foto del radar' : ''}): el usuario quiere saber qué hacer YA para ver una tormenta con chances de tornado, desde ${ahora.loc ? 'su ubicación ("vos")' : 'Leones'}. El sistema ya le contestó: "${ahora.que}". NO cambies esa decisión ni inventes otro punto: explicala en pocas líneas.${ahora.foto?.cap ? ` El usuario escribió: "${ahora.foto.cap}".` : ''}${ahora.img ? '\n' + GUIA_FOTO : ''}`;
+    const adv = await aiAdvice(brief, focus, ahora.img ? [{ que_es: 'captura del radar del SMN mandada por el usuario', ...ahora.img }] : []);
+    if (adv) messages.push(`🤖 <b>${ahora.img ? 'Lo que veo en tu foto del radar' : 'Qué haría yo'}</b> <i>(IA)</i>\n${esc(adv).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/^\s*[*-]\s+/gm, '• ')}\n<i>Es una sugerencia: el punto lo calcula la app, y lo que ves en el cielo manda.</i>`);
+    else if (ahora.foto) messages.push(`🤖 No pude mirar la foto${ahora.img ? ' (la IA no respondió)' : ' (no la pude bajar o era vieja)'}. Fijate vos en el radar: si la tormenta tiene una cola curva del lado de atrás (oeste o sudoeste), como un 6, es la señal de rotación.`);
+  }
 }
 
 let avisoTormenta = false; // si sale el ⛈️, el aviso del SMN en Leones va dentro de ese mensaje
