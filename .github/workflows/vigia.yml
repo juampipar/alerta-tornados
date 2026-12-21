@@ -62,8 +62,16 @@ jobs:
             # Cada 30 min, el panel con datos frescos (su cron de GitHub no es confiable).
             if [ $((n % 3)) -eq 0 ]; then gh workflow run pages.yml --ref main -f auto=true || echo 'no pude lanzar el panel'; fi
             echo "::endgroup::"
+            # Mientras espera, mira Telegram cada 30 s: si mandaste /ahora, /caza o una foto del radar, contesta ya
+            # (con el satélite de esta vuelta) en vez de esperar la próxima vuelta.
             espera=$(( 600 - ($(date +%s) - t0) ))
-            if [ "$espera" -gt 0 ]; then sleep "$espera"; fi
+            while [ "$espera" -gt 0 ]; do
+              s=$(( espera < 30 ? espera : 30 )); sleep "$s"; espera=$(( espera - s ))
+              if [ "$espera" -gt 20 ] && node scripts/pedido-telegram.mjs; then
+                echo "Pedido por Telegram ($(TZ=America/Argentina/Cordoba date +%H:%M:%S) h): respondo ya"
+                node scripts/alert.mjs _v || echo 'alerta: falló'
+              fi
+            done
           done
         env:
           GH_TOKEN: ${{ github.token }}

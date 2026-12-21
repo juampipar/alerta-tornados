@@ -198,6 +198,8 @@ está la mejor y hacia dónde va), "movete/buscá techo" si tenés una cerca, o 
 app; la IA (Gemini) la explica y, si mandaste la foto, la mira: cuál tormenta se ve mejor, si hay un *posible gancho* (solo
 si se ve claro) y si es la misma del punto. Para que se ubique, que en la captura se vean nombres de pueblos o rutas.
 Hasta 15 respuestas de la IA por día, aparte de las otras.
+Mientras espera entre vueltas, el vigía mira Telegram cada 30 s: si llega /ahora, /caza, /estado o una foto, contesta
+enseguida (con el satélite de esa vuelta) sin esperar los 10 minutos (`scripts/pedido-telegram.mjs`).
 Cada 10 minutos el vigía revisa los datos y manda estos mensajes:
 
 - 🌪️ **Día de caza**: hoy o mañana alguna zona llega a **60** o más (de **50 a 59** llega igual, como 🟠 **día posible**: potencial moderado). Trae la mejor zona, la hora pico, a qué hora salir desde Leones, hacia dónde van las tormentas, los ingredientes explicados (energía, cizalladura, giro cerca del suelo, base de nube), otras zonas y la ruta en Google Maps. Uno solo por día (no se repite aunque suba el puntaje). Entre las 23 y las 7 h no se manda.
