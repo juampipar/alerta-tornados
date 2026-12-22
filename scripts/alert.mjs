@@ -517,7 +517,14 @@ async function aiAdvice(brief, focus, extra = []) {
 /* ---------- 🎯 Punto para ver una tormenta en vivo (modo caza y aviso del satélite) ---------- */
 // La mejor tormenta aislada a la que llegás: punto al costado de su camino, adelante, enganchado a una ruta rural.
 let INTER = null, ESCAPE = null, REFUGIO = false;
+// Si una tormenta fuerte ya está encima tuyo o se te viene en menos de 1 h, no se manda a "ver pasar" otra
+// (22/12: salió "quedate en Leones, la vas a ver pasar" por una al sur mientras otra llegaba del norte).
+function seTeViene(me, nc) {
+  return amenazas({ me, nc, smn: null, data, now: NOW }).find((t) => t.fuente === 'satelite' && t.eta != null && t.eta <= 60
+    && (t.eta === 0 || t.llega !== 'baja') && t.core?.tendencia !== 'debilitándose') ?? null;
+}
 async function intercept(me, nc) {
+  if (seTeViene(me, nc)) return null;
   const x = mejorIntercepcion({ me, nc, now: NOW, moderadas: true, data });
   if (!x) return null;
   const st = await ruralStop(x.base, x.away, fetch, 8);
@@ -824,7 +831,7 @@ if (state.chase.on && state.chase.loc) {
     // Una novedad sin punto al que ir no se manda (es ruido: "hay tormentas pero no vayas").
     const sinNada = chaseEvent.tipo === 'novedad' && !extra, antes = chaseOut.length;
     const queHacer = chaseEvent.tipo === 'cerca' ? (REFUGIO ? 'Buscá techo firme y quedate ahí' : ESCAPE ? `Movete ~${ESCAPE.km} km hacia el ${ESCAPE.hacia}${ESCAPE.fuerte ? ' ya' : ' (opcional: es moderada)'}` : 'Quedate: se está alejando')
-      : INTER ? (INTER.quedate ? 'Quedate donde estás: la vas a ver pasar de costado' : `Andá al punto 🎯${INTER.stop ? ` (${INTER.stop.label})` : ''}: llegás en ~${INTER.llegas_min} min`)
+      : INTER ? (INTER.quedate ? (INTER.quieta ? `Quedate donde estás: mirala desde ahí hacia el ${rumbo(INTER.away + 180)} (está casi quieta)` : 'Quedate donde estás: la vas a ver pasar de costado') : `Andá al punto 🎯${INTER.stop ? ` (${INTER.stop.label})` : ''}: llegás en ~${INTER.llegas_min} min`)
       : 'Quedate: no hay ninguna para ver de costado';
     chaseOut.push([
       `👉 <b>QUÉ HACER: ${esc(queHacer)}</b>`,
@@ -1103,7 +1110,7 @@ if (!state.chase.on && satHunt && (REPLAY || !quiet)) {
     if (!hay) satEvent = null;
     else {
     messages.push([
-      `👉 <b>QUÉ HACER: ${hay ? (INTER.quedate ? 'quedate en Leones: la vas a ver pasar de costado' : `si querés verla, salí al punto 🎯${INTER.stop ? ` (${esc(INTER.stop.label)})` : ''}: llegás en ~${INTER.llegas_min} min`) : 'quedate: no hay ninguna para ver de costado'}</b>`,
+      `👉 <b>QUÉ HACER: ${hay ? (INTER.quedate ? (INTER.quieta ? `quedate en Leones y mirá hacia el ${rumbo(INTER.away + 180)}: hay una tormenta casi quieta a ~${INTER.lado} km` : 'quedate en Leones: la vas a ver pasar de costado') : `si querés verla, salí al punto 🎯${INTER.stop ? ` (${esc(INTER.stop.label)})` : ''}: llegás en ~${INTER.llegas_min} min`) : 'quedate: no hay ninguna para ver de costado'}</b>`,
       '',
       `${cores[0].tornado && cores[0].tornado.nivel !== 'baja' ? '🌪️' : '🛰️'} <b>${cores[0].tornado && cores[0].tornado.nivel !== 'baja' ? `Tormenta con chances de tornado (${cores[0].tornado.nivel})` : cores[0].salto_rayos ? 'Salto de rayos en una tormenta' : `Tormenta ${cores[0].tendencia === 'nueva' ? 'nueva' : 'creciendo'}`} en el Pasillo</b> <i>(satélite de las ${nc.hora} h, posición estimada ahora)</i>`,
       ...cores.map(line),
@@ -1171,7 +1178,7 @@ if (!REPLAY && (state.pideAhora || state.fotoRadar)) {
     lines.push(c ? `La tormenta sigue: ahora está ${esc(cercaDe(c))}. ${rumboLine(c, false)}` : 'En la última imagen no la encuentro bien; si en la próxima tampoco, te aviso.',
       `<a href="${ruta(obj.base)}">🗺️ Ruta al punto</a>`);
   } else if (await intercept(me, nc)) {
-    que = INTER.quedate ? 'quedate donde estás: la vas a ver pasar de costado' : `andá al punto 🎯${INTER.stop ? ` (${INTER.stop.label})` : ''}: llegás en ~${INTER.llegas_min} min`;
+    que = INTER.quedate ? (INTER.quieta ? `quedate donde estás y mirá hacia el ${rumbo(INTER.away + 180)} (está casi quieta, a ~${INTER.lado} km)` : 'quedate donde estás: la vas a ver pasar de costado') : `andá al punto 🎯${INTER.stop ? ` (${INTER.stop.label})` : ''}: llegás en ~${INTER.llegas_min} min`;
     lines.push(...interceptLines(INTER));
     pin = { p: INTER.p, t: 'Punto para ver la tormenta', a: INTER.stop?.label ?? '' };
     guardarObjetivo(INTER);

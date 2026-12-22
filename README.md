@@ -215,6 +215,12 @@ firme y esa tormenta "saltaba" para todos lados en el satélite. Ahora:
 
 Probado con el satélite del 21/12 desde Leones: punto a las 17:30 (llegás en ~40 min, a ~26 km al noreste de la tormenta),
 "corrite" a las 18:20 cuando se acercó, y otro punto a las 19:00. Con el 17/12 no aparecen puntos nuevos de más.
+
+**Sin "quedate a verla" con otra encima (22/12/2026).** Salió "quedate en Leones, la vas a ver pasar" por una tormenta casi
+quieta al sur mientras otra crecía al norte y se venía a Leones. Ahora no se manda ningún 🎯 si una tormenta fuerte ya está a
+menos de 20 km o te llega en menos de 1 h (en ese caso llega el aviso de ⛈️ / granizo), y el punto tiene que quedar limpio
+todo el rato que estás mirando (hasta que pasa, o 45 min con una casi quieta), no solo cuando llegás. Con una casi quieta el
+mensaje dice "mirá hacia el sur" en vez de "la vas a ver pasar".
 Mientras espera entre vueltas, el vigía mira Telegram cada 30 s: si llega /ahora, /caza, /estado o una foto, contesta
 enseguida (con el satélite de esa vuelta) sin esperar los 10 minutos (`scripts/pedido-telegram.mjs`).
 Cada 10 minutos el vigía revisa los datos y manda estos mensajes:
