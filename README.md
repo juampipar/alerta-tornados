@@ -221,6 +221,12 @@ quieta al sur mientras otra crecía al norte y se venía a Leones. Ahora no se m
 menos de 20 km o te llega en menos de 1 h (en ese caso llega el aviso de ⛈️ / granizo), y el punto tiene que quedar limpio
 todo el rato que estás mirando (hasta que pasa, o 45 min con una casi quieta), no solo cuando llegás. Con una casi quieta el
 mensaje dice "mirá hacia el sur" en vez de "la vas a ver pasar".
+
+**Casi quietas que se corren (22/12/2026, 14:37).** El punto para una "casi quieta" se ponía a 22 km de su centro, pero esa
+tormenta se estaba corriendo al norte (le nacían torres nuevas de ese lado) y el punto quedó al lado de Noetinger, a 11 km de
+su última posición. Ahora el punto y el camino tienen que quedar lejos de **todas** sus posiciones de la última media hora
+(si hace falta se aleja hasta 12 km más), y si la última posición se corrió hacia el lado del punto, no se manda. La
+distancia del mensaje ("a X km al norte tuyo") ahora es al centro de la tormenta, igual que el "📍 Está…".
 Mientras espera entre vueltas, el vigía mira Telegram cada 30 s: si llega /ahora, /caza, /estado o una foto, contesta
 enseguida (con el satélite de esa vuelta) sin esperar los 10 minutos (`scripts/pedido-telegram.mjs`).
 Cada 10 minutos el vigía revisa los datos y manda estos mensajes:
