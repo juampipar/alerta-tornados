@@ -198,6 +198,23 @@ está la mejor y hacia dónde va), "movete/buscá techo" si tenés una cerca, o 
 app; la IA (Gemini) la explica y, si mandaste la foto, la mira: cuál tormenta se ve mejor, si hay un *posible gancho* (solo
 si se ve claro) y si es la misma del punto. Para que se ubique, que en la captura se vean nombres de pueblos o rutas.
 Hasta 15 respuestas de la IA por día, aparte de las otras.
+
+**🐢 Tormentas casi quietas (22/12/2026).** El 21/12 hubo una supercelda al sur de Bell Ville que estuvo de 17:30 a 19:10
+casi en el mismo lugar (−86 a −89 °C, topes que sobresalen, cientos de rayos) y la app no mandó ningún punto: pedía un rumbo
+firme y esa tormenta "saltaba" para todos lados en el satélite. Ahora:
+- Si una tormenta fuerte se movió poco en la última hora (no más de ~25 km para un lado y otro), es **casi quieta** y se la
+  mira desde un **lugar fijo**: a ~22–26 km de su centro, del lado **norte** (noroeste a noreste, el más cercano a vos), solo
+  si llegás en menos de 50 min y el camino no pasa a menos de 15 km de ella. El mensaje dice hacia dónde mirar.
+- Si después se te acerca a menos de 12 km del punto, te avisa **"corrite ~12 km"** (con ruta y pin); si se aleja o se
+  deshace, también (una vez).
+- Para caminos y puntos limpios se usa el tamaño de la **lluvia** (la parte más fría, 6–15 km de radio) y no toda la nube con
+  el yunque (hasta 35 km), que bloqueaba todo cuando había varias tormentas juntas.
+- **Paralaje**: el satélite (GOES-19, sobre el Ecuador a 75° O) ve los topes altos corridos ~10–14 km al sur-sudeste de donde
+  está la tormenta. Ahora las posiciones se corrigen.
+- Si una tormenta todavía no tiene punto, el vigía la vuelve a probar en cada vuelta (antes, una vez vista, se olvidaba).
+
+Probado con el satélite del 21/12 desde Leones: punto a las 17:30 (llegás en ~40 min, a ~26 km al noreste de la tormenta),
+"corrite" a las 18:20 cuando se acercó, y otro punto a las 19:00. Con el 17/12 no aparecen puntos nuevos de más.
 Mientras espera entre vueltas, el vigía mira Telegram cada 30 s: si llega /ahora, /caza, /estado o una foto, contesta
 enseguida (con el satélite de esa vuelta) sin esperar los 10 minutos (`scripts/pedido-telegram.mjs`).
 Cada 10 minutos el vigía revisa los datos y manda estos mensajes:

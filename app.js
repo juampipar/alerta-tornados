@@ -938,7 +938,11 @@ function renderIntercept() {
     ruralStop(x.base, x.away, fetch, 8).then((st) => { interStops.set(k, st || false); renderIntercept(); });
   }
   const st = interStops.get(k) || null, p = st ?? x.base, pasa = rumbo(x.mdir + 90);
-  const tip = `<b>🎯 Para ver la tormenta ${x.aislada ? 'aislada' : '(hay otras cerca)'}</b> que está a ${x.d} km al ${x.desde} tuyo y va al ${rumbo(x.mdir)} a ~${x.c.kmh} km/h<br>`
+  const tip = x.quieta
+    ? `<b>🎯 Para ver la tormenta casi quieta</b> que está a ${x.d} km al ${x.desde} tuyo (en la última hora no se fue más de ~${x.radio_km} km)<br>`
+      + (x.quedate ? `<b>Quedate donde estás</b>: la tenés a ~${x.lado} km` : `Parate en ${st ? `🌾 <b>${esc(st.label)}</b>` : 'este punto'} · llegás en ~${x.llegas_min} min · quedás a ~${x.lado} km al <b>${rumbo(x.away)}</b> de ella`)
+      + `<br>👀 Mirá hacia el <b>${rumbo(x.away + 180)}</b>. Si se te acerca a menos de 15 km, alejate hacia el <b>${rumbo(x.away)}</b>.`
+    : `<b>🎯 Para ver la tormenta ${x.aislada ? 'aislada' : '(hay otras cerca)'}</b> que está a ${x.d} km al ${x.desde} tuyo y va al ${rumbo(x.mdir)} a ~${x.c.kmh} km/h<br>`
     + (x.quedate ? `<b>Quedate donde estás</b>: pasa a ~${x.lado} km al ${pasa} en ~${x.pasa_min} min`
       : `Parate en ${st ? `🌾 <b>${esc(st.label)}</b>${st.cruce ? ' (cruce, dos salidas)' : ''}` : 'este punto (buscá ruta asfaltada cerca)'}<br>Llegás en ~${x.llegas_min} min · ella pasa a ~${x.lado} km al <b>${pasa}</b> en ~${x.pasa_min} min`)
     + `<br>🧊 El granizo cae del lado ${pasa} de la tormenta: vos quedás del otro lado${x.granizo_grande ? `, a ${x.lado} km porque tiene señales de <b>granizo grande</b>` : ''}.`

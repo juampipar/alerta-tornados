@@ -356,6 +356,19 @@ def move(p, deg, d):
     return (p[0] + d * math.cos(r) / 111.2, p[1] + d * math.sin(r) / (111.2 * math.cos(math.radians(p[0]))))
 
 
+SAT_LON = -75.2  # GOES-19 (GOES-Este)
+
+
+def paralaje(lat, lon, tope_c):
+    """Corrige el paralaje: el satélite ve los topes altos corridos lejos de él (en el Pasillo, ~10–14 km al
+    sur-sudeste de donde está la tormenta). Se mueve el punto hacia el satélite según la altura del tope."""
+    h = min(16.0, max(8.0, 9 + (-tope_c - 40) * 0.15))  # km: cuanto más frío el tope, más alto
+    R, H = 6378.0, 35786.0
+    cg = math.cos(math.radians(lat)) * math.cos(math.radians(lon - SAT_LON))
+    tz = math.sqrt(max(0.0, 1 - cg * cg)) / (cg - R / (R + H))
+    return move((lat, lon), bearing((lat, lon), (0.0, SAT_LON)), h * tz)
+
+
 def steering_fn(t):
     """Movimiento de las tormentas según el pronóstico (Bunkers) en el pueblo más cercano, a la hora `t`."""
     try:
@@ -516,6 +529,7 @@ def nacimientos(g1, g0, cores, dt_h):
         p = (float(lat[y, x]), float(lon[y, x]))
         if any(km(p, (c['lat'], c['lon'])) < 60 for c in cores):  # parte (o yunque) de una tormenta ya formada
             continue
+        p = paralaje(p[0], p[1], float(s1[y, x]) - 273.15)
         town = min(TOWNS, key=lambda t: km(p, (t[1], t[2])))
         dt = km(p, (town[1], town[2]))
         if dt > 150:
@@ -563,6 +577,8 @@ def main():
                 m = {'lat': q[1], 'lon': q[2], 'tope_min_K': q[3], 'area_km2': q[4]}
         tmin = c['tope_min_K'] - 273.15
         fuerza = 'muy fuerte' if tmin < -63 else 'fuerte' if tmin < -52 else 'moderada'
+        p = paralaje(c['lat'], c['lon'], tmin)  # donde está de verdad (no donde la ve el satélite)
+        dla, dlo = p[0] - c['lat'], p[1] - c['lon']
         town = min(TOWNS, key=lambda t: km(p, (t[1], t[2])))
         dt = km(p, (town[1], town[2]))
         if dt > 150:  # fuera del Pasillo (Uruguay, Brasil, mar, norte lejano)
@@ -578,7 +594,7 @@ def main():
             mv = dict(mv, deg=None)  # casi quieta: sin rumbo
         mdeg, kmh, fuente, conf = blend_track(mv if mv and mv['deg'] is not None else None, steer(p))
         cells.append({
-            'lat': round(c['lat'], 2), 'lon': round(c['lon'], 2),
+            'lat': round(p[0], 2), 'lon': round(p[1], 2),
             'cerca_de': f'sobre {town[0]}' if dt < 8 else f"{round(dt)} km al {rumbo(bearing((town[1], town[2]), p))} de {town[0]}",
             'km_de_leones': round(km((HOME[1], HOME[2]), p)), 'rumbo_desde_leones': rumbo(bearing((HOME[1], HOME[2]), p)),
             'area_km2': c['area_km2'], 'tope_min_C': round(tmin), 'fuerza': fuerza,
@@ -591,7 +607,7 @@ def main():
             # baja = recién nace o salta (se usa el pronóstico). error_deg = para cuántos grados puede irse.
             'mov_confianza': conf, 'mov_error_deg': (mv['error_deg'] if mv and conf != 'baja' else 50) if mdeg is not None else None,
             'doblando': (mv or {}).get('doblando'), 'seguida_min': round(-pts[-1][0] * 60),
-            'rastro': [[round(x[1], 2), round(x[2], 2), round(-x[0] * 60)] for x in pts[:8]],
+            'rastro': [[round(x[1] + dla, 2), round(x[2] + dlo, 2), round(-x[0] * 60)] for x in pts[:8]],
             'cambio_tope_C': round(c['tope_min_K'] - m['tope_min_K'], 1) if m else None,  # negativo = se enfría = se intensifica
             '_iy': c['iy'], '_ix': c['ix'],
         })
@@ -614,7 +630,7 @@ def main():
         'satelite': 'GOES-19 banda 13 (infrarrojo 10,3 µm)', 'hora': t1.astimezone(ART).strftime('%H:%M'),
         'hora_anterior': prev[0].astimezone(ART).strftime('%H:%M') if prev else None,
         'hora_utc': t_valid.strftime('%Y-%m-%dT%H:%M:%SZ'),
-        'como_leer': 'Núcleos = puntos más fríos de cada tormenta (corriente ascendente), con datos en 30 km alrededor; '
+        'como_leer': 'Núcleos = puntos más fríos de cada tormenta (corriente ascendente), con datos en 30 km alrededor; posición corregida por paralaje (el satélite ve los topes ~10–14 km al sur-sudeste); '
                      'area_km2 = nube < −38 °C en ese radio. Más frío = más fuerte (< −52 °C fuerte, < −63 °C muy fuerte). '
                      '"topes_sobresalientes" > 0 = la corriente ascendente perfora el yunque: señal típica de supercelda. '
                      '"nueva" = no estaba en la imagen anterior; "creciendo" = se agrandó o se enfrió. "cambio_tope_C" negativo = se intensifica. '
