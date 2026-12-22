@@ -16,7 +16,7 @@ import { dirname } from 'node:path';
 import { HOME, level, km, driveHours, rumbo, huntZones, zoneCells, placeName, huntOptions, ruralStop, plainKey, sunsetHour, coreAt, movePoint } from '../lib/risk.mjs';
 import { shiftZone, zoneWindow, correctedWindow } from '../lib/sesgo.mjs';
 import { zoneAgreement, widenWindow } from '../lib/modelos.mjs';
-import { amenazas, valeAvisar, revisar, aciertos, NIVEL, mejorIntercepcion, peligroGranizo, comoAlejarse, paraMirar, rutaLibre, potencialTornado, aSuCostado, radioNube } from '../lib/tormenta.mjs';
+import { amenazas, valeAvisar, revisar, aciertos, NIVEL, mejorIntercepcion, peligroGranizo, comoAlejarse, paraMirar, rutaLibre, potencialTornado, aSuCostado, radioNube, casiQuieta } from '../lib/tormenta.mjs';
 import { parseReporte, verificar, lineasVerif, textoReporte, todos as todosReportes, enviadosDe, direccionDe, AYUDA_REPORTE } from '../lib/reportes.mjs';
 
 const dir = (process.argv[2] || '_site') + '/data';
@@ -548,7 +548,8 @@ function dondeVa(c) {
 function guardarObjetivo(x) {
   const prev = state.objetivo?.d === today ? state.objetivo : null;
   state.objetivo = { d: today, t: NOW, base: { lat: x.p.lat, lon: x.p.lon }, label: x.stop?.label ?? null, pasa_min: x.pasa_min, llegas_min: x.llegas_min,
-    c: { lat: x.c.lat, lon: x.c.lon, mov_deg: x.c.mov_deg ?? RUMBO_DEG[x.c.va_hacia] ?? null, kmh: x.c.kmh ?? null, tope: x.c.tope_min_C }, cambios: prev ? prev.cambios ?? 0 : 0, perdida: 0 };
+    c: { lat: x.c.lat, lon: x.c.lon, mov_deg: x.quieta ? null : x.c.mov_deg ?? RUMBO_DEG[x.c.va_hacia] ?? null, kmh: x.quieta ? null : x.c.kmh ?? null, tope: x.c.tope_min_C },
+    quieta: !!x.quieta, away: x.away ?? null, cambios: prev ? prev.cambios ?? 0 : 0, perdida: 0 };
   state.objDia = state.objDia?.d === today ? { d: today, n: state.objDia.n + 1 } : { d: today, n: 1 };
 }
 // La misma tormenta en la imagen nueva: la más parecida cerca de donde tendría que estar ahora.
@@ -568,6 +569,20 @@ function buscarObjetivo(obj, nc) {
 function interceptLines(x) {
   const c = x.c, pasaDir = rumbo(x.mdir + 90);
   const sig = [c.topes_sobresalientes ? '⚡ topes que sobresalen (un "chichón" arriba: sube con mucha fuerza)' : null, c.salto_rayos ? '⚡⚡ salto de rayos' : null].filter(Boolean).join(', ');
+  if (x.quieta) {
+    const mira = rumbo(x.away + 180);
+    return [
+      ...(x.tornado ? [`🌪️ <b>Chances de tornado de esta tormenta: ${x.tornado.nivel.toUpperCase()}</b> · ${esc(x.tornado.motivos.join(', '))}`] : []),
+      '✅ <b>Camino y punto lejos de la lluvia fuerte</b> (según el satélite).',
+      `🎯 <b>Para verla:</b> tormenta ${esc(c.fuerza)} a ${x.d} km al ${x.desde} ${x.desde_quien === 'vos' ? 'tuyo' : 'de Leones'}, <b>casi quieta</b>: en la última hora no se fue más de ~${x.radio_km} km, para un lado y para el otro${sig ? ` · ${sig}` : ''}.`,
+      `   📍 Está ${esc(cercaDe(x.centro))}. Las lentas son las más fáciles de ver: no hay que perseguirlas, se las mira desde un lugar fijo.`,
+      x.quedate ? `   <b>Quedate donde estás</b>: la tenés a ~${x.lado} km al ${mira}.`
+        : `   Andá a ${x.stop ? `🌾 <b>${esc(x.stop.label)}</b>${x.stop.cruce ? ' (cruce, dos salidas)' : ''}` : 'este punto'} · llegás en ~${x.llegas_min} min · quedás a ~${x.lado} km al <b>${rumbo(x.away)}</b> de ella.`,
+      `   👀 Mirá hacia el <b>${mira}</b>: la base y la nube pared suelen estar del lado norte de la tormenta; el granizo cae del otro lado (sur y sudeste).`,
+      `   Si empieza a moverse hacia vos o se te acerca a menos de 15 km, alejate hacia el <b>${rumbo(x.away)}</b>. Si se va o se deshace, te aviso (una vez). Si no te escribo, sigue ahí.`,
+      `   <a href="${ruta(x.p)}">🗺️ Ruta al punto</a>`,
+    ];
+  }
   return [
     ...(x.tornado ? [`🌪️ <b>Chances de tornado de esta tormenta: ${x.tornado.nivel.toUpperCase()}</b> · ${esc(x.tornado.motivos.join(', '))}`] : []),
     ...(x.moderada ? ['🎯 <i>Tormenta moderada aislada: para ir a mirarla, con pocas chances de tornado (en el radar puede verse más fuerte que en el satélite).</i>'] : []),
@@ -730,7 +745,7 @@ if (state.chase.on && state.chase.loc) {
   // Chances de tornado de cada tormenta (ambiente del pronóstico donde está + señales del satélite).
   for (const c of cores) c.tornado = potencialTornado(c, data, NOW, { aislada: !cores.some((o) => o !== c && km(o, c) < 40) });
   const conChances = (c) => !data || (c.tornado && (c.tornado.nivel === 'alta' || (c.tornado.nivel === 'media' && c.tornado.env >= 60)));
-  const news = cores.filter((c) => (c.tendencia === 'nueva' || c.tendencia === 'creciendo') && (strong(c) || c.d <= 60 || (c.d <= 100 && paraMirar(c, cores))) && conChances(c) && !state.chase.seen[key(c)]);
+  const news = cores.filter((c) => (c.tendencia === 'nueva' || c.tendencia === 'creciendo' || (casiQuieta(c) && c.topes_sobresalientes > 0)) && (strong(c) || c.d <= 60 || (c.d <= 100 && paraMirar(c, cores))) && conChances(c) && !state.chase.seen[key(c)]);
   const danger = cores.find((c) => c.d <= 20 || (c.coming != null && c.coming <= 40 && c.d <= 50));
   const acp = (smn?.alerts ?? []).filter((a) => a.shortTerm && distTo(a, me) <= 60 && !state.chase.seen['acp:' + a.id]);
   // 🌱 Puede estar naciendo una tormenta cerca: una nube que crece rápido en dos imágenes seguidas (no en la misma),
@@ -1015,7 +1030,12 @@ if (!REPLAY && state.objetivo?.d === today && !state.objetivo.cerrado && !quiet)
       // "Pasaría lejos" o "ya va a estar pasada" no es peligro: se espera a que lo confirmen dos imágenes seguidas.
       const lejos = s && s.adelante > 0 && s.lateral > 45, tarde = s && s.adelante < -15 && NOW - obj.t < obj.llegas_min * 60e3;
       obj.dudas = lejos || tarde ? (obj.dudas ?? 0) + 1 : 0;
+      const q = obj.quieta ? casiQuieta(c) : null, dq = obj.quieta ? km(q ?? c, obj.base) : null;
+      if (obj.quieta) obj.dudas = dq > 45 ? (obj.dudas ?? 0) + 1 : 0;
       if (c.tendencia === 'debilitándose' && c.tope_min_C > -52) motivo = 'se está deshaciendo';
+      else if (obj.quieta && dq < 12) motivo = `se empezó a mover y <b>se te acercó</b>: está a ~${Math.round(dq)} km de tu punto`;
+      else if (obj.quieta && obj.dudas >= 2) motivo = `se empezó a mover y se alejó (está a ~${Math.round(dq)} km de tu punto)`;
+      else if (obj.quieta) motivo = null;
       else if (s && s.adelante > 0 && s.lateral < 6) motivo = `cambió de rumbo: ahora va al ${rumbo(md)} y pasaría ${s.lateral < -3 ? '<b>del lado del granizo</b> de tu punto' : '<b>por encima</b> de tu punto'}`;
       else if (lejos && obj.dudas >= 2) motivo = `cambió de rumbo: ahora va al ${rumbo(md)} y pasaría a ~${Math.round(s.lateral)} km de tu punto (muy lejos para verla bien)`;
       else if (tarde && obj.dudas >= 2) motivo = `cambió de rumbo (ahora va al ${rumbo(md)}): cuando llegues ya va a estar pasada`;
@@ -1026,13 +1046,15 @@ if (!REPLAY && state.objetivo?.d === today && !state.objetivo.cerrado && !quiet)
       const me = loc ?? (NOW - obj.t > obj.llegas_min * 60e3 ? obj.base : HOME);
       const otro = (obj.cambios ?? 0) < 2 && (state.objDia?.n ?? 0) < 4 ? await intercept(me, nc) : null;
       const peligro = c ? comoAlejarse(c, me) : null;
+      const correrse = obj.quieta && /se te acercó/.test(motivo) && obj.away != null ? movePoint(obj.base, obj.away, 12) : null;
       messages.push([
-        `👉 <b>QUÉ HACER: ${otro ? (otro.quedate ? 'quedate donde estás' : `andá al punto NUEVO 🎯${otro.stop ? ` (${esc(otro.stop.label)})` : ''}`) : peligro && !peligro.seVa && peligro.pasa_a < 15 ? `alejate ~12 km hacia el ${peligro.rumbo_escape}` : 'no vayas al punto: quedate donde estás o volvé tranquilo'}</b>`,
+        `👉 <b>QUÉ HACER: ${correrse && !otro ? `corrite ~12 km hacia el ${rumbo(obj.away)} y seguí mirándola desde ahí` : otro ? (otro.quedate ? 'quedate donde estás' : `andá al punto NUEVO 🎯${otro.stop ? ` (${esc(otro.stop.label)})` : ''}`) : peligro && !peligro.seVa && peligro.pasa_a < 15 ? `alejate ~12 km hacia el ${peligro.rumbo_escape}` : 'no vayas al punto: quedate donde estás o volvé tranquilo'}</b>`,
         '',
         `⚠️ <b>El punto 🎯 que te mandé ya no sirve</b>: la tormenta ${motivo}.`,
         ...(c ? [`   Ahora está ${esc(cercaDe(c))} (satélite de las ${nc.hora} h).`] : []),
-        ...(otro ? ['', ...interceptLines(INTER)] : ['', 'No hay otra tormenta con chances a la que llegues con el camino limpio. Si nace una, te aviso.']),
+        ...(otro ? ['', ...interceptLines(INTER)] : correrse ? ['', `<a href="${ruta(correrse)}">🗺️ Ruta para correrte</a> · nunca te metas debajo ni del lado sur (granizo).`] : ['', 'No hay otra tormenta con chances a la que llegues con el camino limpio. Si nace una, te aviso.']),
       ].join('\n'));
+      if (correrse && !otro) messages.push(pin2(correrse, `Corrite hasta acá (${rumbo(obj.away)})`));
       if (otro) {
         messages.push(pin2(otro.p, 'Punto para ver la tormenta', otro.stop?.label ?? ''));
         const cambios = (obj.cambios ?? 0) + 1;
@@ -1055,7 +1077,7 @@ if (!state.chase.on && satHunt && (REPLAY || !quiet)) {
   for (const [k, t] of Object.entries(state.satSeen)) if (NOW - t > 4 * 3600e3) delete state.satSeen[k];
   const key = (c) => `${(Math.round(c.lat * 5) / 5).toFixed(1)},${(Math.round(c.lon * 5) / 5).toFixed(1)}`;
   const todasNc = fresh ? nc.celulas : [];
-  const cand = todasNc.filter((c) => (c.salto_rayos || ((c.tendencia === 'nueva' || c.tendencia === 'creciendo')
+  const cand = todasNc.filter((c) => (c.salto_rayos || ((c.tendencia === 'nueva' || c.tendencia === 'creciendo' || (casiQuieta(c) && c.topes_sobresalientes > 0))
     && (c.fuerza !== 'moderada' || c.topes_sobresalientes > 0)) || (paraMirar(c, todasNc) && km(HOME, c) <= 100)) && !state.satSeen[key(c)]
     && (() => { const e = coreAt(c, nc.hora_utc, NOW); const t = potencialTornado({ ...c, lat: e.lat, lon: e.lon }, data, NOW, { aislada: !todasNc.some((o) => o !== c && km(o, c) < 40) }); c.tornado = t; return !data || (t && (t.nivel === 'alta' || (t.nivel === 'media' && t.env >= 60))); })());
   if (cand.length && NOW - (state.satLast ?? 0) > 30 * 60e3) {
@@ -1063,8 +1085,6 @@ if (!state.chase.on && satHunt && (REPLAY || !quiet)) {
       const est = coreAt(c0, nc.hora_utc, NOW);
       return { ...c0, lat: est.lat, lon: est.lon, edadMin: Math.round(est.edadMin), d: Math.round(km(HOME, est)), from: rumbo(bearing(HOME, est)) };
     });
-    for (const c of cand) state.satSeen[key(c)] = NOW; // las demás de esta tanda tampoco se repiten
-    state.satLast = NOW;
     satEvent = { cores };
     const rayos = (c) => (c.rayos_10min == null ? '' : c.salto_rayos ? `\n   ⚡⚡ <b>Salto de rayos</b>: ${c.rayos_10min} en 10 min (antes ${c.rayos_10min_antes}) · suele anticipar granizo, viento o rotación en 10–30 min`
       : c.rayos_10min ? ` · ${c.rayos_10min} rayos en 10 min` : '');
@@ -1072,8 +1092,15 @@ if (!state.chase.on && satHunt && (REPLAY || !quiet)) {
     // Ya hay un 🎯 vigente (se sigue arriba) o ya van 3 hoy: no se manda otro.
     const vigente = state.objetivo?.d === today && !state.objetivo.cerrado;
     const hay = objetivoMsg || vigente || (state.objDia?.d === today && state.objDia.n >= 3) ? null : await intercept(HOME, nc);
-    if (hay) guardarObjetivo(INTER);
-    if (!hay) satEvent = null; // nada que hacer: no se manda (las ves en el panel)
+    if (hay) {
+      guardarObjetivo(INTER);
+      const obj0 = { ...INTER.c, ...(INTER.quieta ? { va_hacia: 'casi quieta', kmh: null } : {}), tornado: INTER.tornado, d: Math.round(km(HOME, INTER.c)), from: rumbo(bearing(HOME, INTER.c)) };
+      cores.splice(0, cores.length, obj0, ...cores.filter((c) => c.d <= 150 && km(c, INTER.c) > 30).slice(0, 2));
+    }
+    // Sin punto no se manda (las ves en el panel) y no se marcan como vistas: en la próxima vuelta se prueba de nuevo
+    // (una tormenta lenta puede quedar a tiro un rato después, como la del 21/12 al sur de Bell Ville).
+    if (hay) { for (const c of cand) state.satSeen[key(c)] = NOW; state.satLast = NOW; }
+    if (!hay) satEvent = null;
     else {
     messages.push([
       `👉 <b>QUÉ HACER: ${hay ? (INTER.quedate ? 'quedate en Leones: la vas a ver pasar de costado' : `si querés verla, salí al punto 🎯${INTER.stop ? ` (${esc(INTER.stop.label)})` : ''}: llegás en ~${INTER.llegas_min} min`) : 'quedate: no hay ninguna para ver de costado'}</b>`,
