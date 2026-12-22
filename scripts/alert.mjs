@@ -17,7 +17,7 @@ import { HOME, level, km, driveHours, rumbo, huntZones, zoneCells, placeName, hu
 import { shiftZone, zoneWindow, correctedWindow } from '../lib/sesgo.mjs';
 import { zoneAgreement, widenWindow } from '../lib/modelos.mjs';
 import { amenazas, valeAvisar, revisar, aciertos, NIVEL, mejorIntercepcion, peligroGranizo, comoAlejarse, paraMirar, rutaLibre, potencialTornado, aSuCostado, radioNube, casiQuieta } from '../lib/tormenta.mjs';
-import { parseReporte, verificar, lineasVerif, textoReporte, todos as todosReportes, enviadosDe, direccionDe, AYUDA_REPORTE } from '../lib/reportes.mjs';
+import { parseReporte, verificar, lineasVerif, textoReporte, todos as todosReportes, enviadosDe, direccionDe, AYUDA_REPORTE, esLinkDeRedes, fuenteDeLink } from '../lib/reportes.mjs';
 
 const dir = (process.argv[2] || '_site') + '/data';
 const env = process.env;
@@ -698,7 +698,8 @@ async function readTelegram() {
       const foto = m.photo?.length ? m.photo[m.photo.length - 1] : m.document && /^image\//.test(m.document.mime_type || '') ? m.document : null;
       if (foto) state.fotoRadar = { id: foto.file_id, cap: (m.caption || '').slice(0, 300), t: m.date * 1000 };
       // 📋 Reportes de lo que pasó de verdad (ver lib/reportes.mjs).
-      if (/^\/?reporte(@\w+)?(\s|$)/.test(txt)) (state.reportesPend ??= []).push({ txt: m.text, t: m.date * 1000 });
+      // Un link de redes (reel de Instagram, TikTok...) sin /reporte también cuenta: si trae pueblo, se guarda; si no, se pide.
+      if (/^\/?reporte(@\w+)?(\s|$)/.test(txt) || (!txt.startsWith('/') && esLinkDeRedes(m.text))) (state.reportesPend ??= []).push({ txt: m.text, t: m.date * 1000 });
       if (/^\/?reportes\b/.test(txt)) state.pideReportes = true;
       const bo = txt.match(/^\/?borrar\s+#?(\d+)/);
       if (bo) (state.borrarRep ??= []).push(+bo[1]);
@@ -1367,11 +1368,19 @@ if (!REPLAY && !env.DRY_RUN) {
   state.borrarRep = [];
   for (const p of state.reportesPend ?? []) {
     const q = parseReporte(p.txt, p.t);
+    // Link solo (compartiste el reel): se guarda 2 h y se le pega al próximo /reporte que no traiga link.
+    if (q.error && q.link) {
+      state.linkPend = { link: q.link, t: p.t };
+      messages.push(`🎬 <b>Guardé el link.</b> Ahora decime qué se ve, dónde y a qué hora, por ejemplo:\n<code>/reporte tornado en Noetinger hoy 18 h</code>\n(o "embudo", "nube pared", "granizo"...). Se lo pego a ese reporte y queda en el panel.`);
+      continue;
+    }
     if (q.error) { messages.push(AYUDA_REPORTE); continue; }
+    if (!q.link && state.linkPend && p.t - state.linkPend.t < 2 * 3600e3) { q.link = state.linkPend.link; q.fuente = fuenteDeLink(q.link) ?? q.fuente; }
+    if (q.link) state.linkPend = null;
     const g = q.coords ? { ...q.coords, aprox: false } : await geocode(q.lugar);
     if (!g) { messages.push(`📋 No encontré "<b>${esc(q.lugar)}</b>" en el mapa. Probá con el nombre del pueblo más cercano o pegá las coordenadas.\n\n${AYUDA_REPORTE}`); continue; }
     const id = Math.max(0, ...todosReportes(state).map((x) => x.id), ...(state.reportesBorrados ?? [])) + 1;
-    const r = { id, tipo: q.tipo, lugar: q.lugar, lat: +g.lat.toFixed(3), lon: +g.lon.toFixed(3), fecha: q.fecha, hora: q.hora, aprox_hora: q.aprox_hora, aprox_lugar: g.aprox, fuente: q.fuente, nota: q.nota, t: p.t };
+    const r = { id, tipo: q.tipo, lugar: q.lugar, lat: +g.lat.toFixed(3), lon: +g.lon.toFixed(3), fecha: q.fecha, hora: q.hora, aprox_hora: q.aprox_hora, aprox_lugar: g.aprox, fuente: q.fuente, nota: q.nota, ...(q.link ? { link: q.link } : {}), t: p.t };
     state.reportes.push(r);
     const v = verificar(r, { dia: HIST?.dias?.[r.fecha], enviados: enviadosDe(state) });
     messages.push([

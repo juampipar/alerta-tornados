@@ -227,6 +227,12 @@ tormenta se estaba corriendo al norte (le nacían torres nuevas de ese lado) y e
 su última posición. Ahora el punto y el camino tienen que quedar lejos de **todas** sus posiciones de la última media hora
 (si hace falta se aleja hasta 12 km más), y si la última posición se corrió hacia el lado del punto, no se manda. La
 distancia del mensaje ("a X km al norte tuyo") ahora es al centro de la tormenta, igual que el "📍 Está…".
+
+**🎬 Videos en los reportes (22/12/2026).** Pegá el link del reel (Instagram, TikTok, YouTube, X, Facebook) en el /reporte:
+`/reporte tornado en Noetinger hoy 18 h https://www.instagram.com/reel/...`. También podés **compartir el reel directo al bot**:
+guarda el link y te pide dónde y a qué hora; el próximo /reporte (dentro de 2 h) lo lleva pegado. El link queda en el reporte,
+en /reportes y en el historial del panel ("🎬 ver video"), para tener el material junto con lo que vio el satélite ese día.
+El bot no baja el video: guarda el link (si lo borran de Instagram, se pierde).
 Mientras espera entre vueltas, el vigía mira Telegram cada 30 s: si llega /ahora, /caza, /estado o una foto, contesta
 enseguida (con el satélite de esa vuelta) sin esperar los 10 minutos (`scripts/pedido-telegram.mjs`).
 Cada 10 minutos el vigía revisa los datos y manda estos mensajes:

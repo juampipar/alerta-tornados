@@ -12,7 +12,7 @@ try {
   const hay = (j.result ?? []).some((u) => {
     const m = u.message;
     if (!m || String(m.chat?.id) !== String(ch)) return false;
-    return /^\/?(ahora|donde|dónde|adonde|adónde|caza|estado)\b/i.test((m.text || '').trim()) || !!m.photo || /^image\//.test(m.document?.mime_type || '');
+    return /^\/?(ahora|donde|dónde|adonde|adónde|caza|estado|reporte)\b/i.test((m.text || '').trim()) || /https?:\/\/\S*(instagram|tiktok|youtu|facebook|fb\.watch|twitter|x\.com)/i.test(m.text || '') || !!m.photo || /^image\//.test(m.document?.mime_type || '');
   });
   process.exit(hay ? 0 : 1);
 } catch { process.exit(1); }
